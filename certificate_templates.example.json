@@ -1,0 +1,17 @@
+{
+  "_comment": "Map '<volunteer|student>:<program|event|activity|*>' to Canva design IDs. Run: python -m backend.services.certificate_service inspect <design_id> <connector_id>",
+  "volunteer:*": {
+    "design_id": "DAHME9X6no0",
+    "pages": [1],
+    "width": 1200,
+    "height": 816,
+    "name_hint": "Anbu"
+  },
+  "student:*": {
+    "design_id": "DAHc2i74d4k",
+    "pages": [1],
+    "width": 1200,
+    "height": 816,
+    "name_hint": "Priya Venkatesan"
+  }
+}

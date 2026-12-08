@@ -1,0 +1,1285 @@
+"""Deterministic Team Everest certificate pipeline for Canva.
+
+Why this exists
+---------------
+The old flow let the chat model drive Canva for up to 12 tool rounds: it searched designs,
+guessed a template (and picked blank 1920x1080 copies), called resize-design (free-tier quota),
+and polled jobs itself. Each round was a full model call plus a fresh MCP connection.
+
+This module replaces that loop for certificate requests:
+
+  1. ONE small model call turns the chat message into a JSON spec (names, event, dates, theme).
+     Constrained JSON output (Ollama `format` / OpenAI `response_format`), temperature 0.
+  2. Python validates the spec, applies TE wording rules and asks once for anything missing.
+  3. Python runs a fixed Canva sequence on ONE MCP connection:
+        copy-design (template from the registry, never search) -> read-design (open transaction)
+        -> edit-design keep_open (all edits in one call) -> read-design thumbnail = preview
+  4. On "yes": edit-design commit -> export-design; extra names run in parallel.
+
+Unique look per event: a background variant page picked from the event (same event = same look),
+an accent colour from the theme, and an optional generated background (image_gen.py) that is
+cached, so a batch generates it once.
+
+Templates live in certificate_templates.json (see certificate_templates.example.json), not in prompts.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Optional
+
+import requests
+
+from backend.config import OLLAMA_PROMPT_MODEL, OLLAMA_URL
+from backend.services import image_gen
+from backend.services.mcp_client import mcp_session
+from backend.services.progress import emit_progress, update_last_progress
+
+PIPELINE_ENABLED = os.getenv("CERT_PIPELINE", "1") != "0"
+SPEC_MODEL = os.getenv("CERT_SPEC_MODEL", "").strip()  # small fast local model for the JSON step, e.g. qwen3:8b
+TEMPLATES_FILE = Path(os.getenv("CERT_TEMPLATES_FILE", "certificate_templates.json"))
+JOB_DB = Path(os.getenv("CERT_JOB_DB", "data/cert_jobs.sqlite3"))
+BATCH_WORKERS = max(1, int(os.getenv("CERT_BATCH_WORKERS", "3")))
+EXPORT_FORMAT = os.getenv("CERT_EXPORT_FORMAT", "png").lower()
+THEMED_BACKGROUNDS = os.getenv("CERT_THEMED_BACKGROUNDS", "when_asked").lower()  # when_asked | always | never
+USE_AUTOFILL = os.getenv("CERT_USE_AUTOFILL", "1") != "0"
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+# Templates the app's Canva account can open. Override per type/word in certificate_templates.json.
+DEFAULT_TEMPLATES: dict[str, dict] = {
+    "volunteer:*": {"design_id": "DAHME9X6no0", "pages": [1], "width": 1200, "height": 816},
+    "student:*": {"design_id": "DAHc2i74d4k", "pages": [1], "width": 1200, "height": 816},
+}
+
+ACCENTS = {  # theme keyword -> title colour (all readable on light backgrounds)
+    ("green", "earth", "plant", "tree", "leaf", "leaves", "nature", "eco", "compost", "garden", "plog"): "#2E7D32",
+    ("ocean", "sea", "water", "blue", "beach", "river", "sky"): "#1565C0",
+    ("diwali", "festival", "orange", "lamp", "solar", "sun", "gold", "light"): "#E65100",
+    ("pink", "women", "girl", "girls", "she", "care", "rose"): "#AD1457",
+    ("science", "stem", "tech", "ai", "coding", "purple", "space", "robot"): "#5E35B1",
+    ("red", "heart", "blood", "health"): "#C62828",
+    ("teal", "mint", "wellness", "yoga"): "#00796B",
+}
+SEEDED_ACCENTS = ["#1B5E20", "#0D47A1", "#4A148C", "#BF360C", "#006064", "#880E4F", "#33691E", "#283593"]
+
+
+class CanvaError(RuntimeError):
+    pass
+
+
+# ======================================================================= data
+
+@dataclass
+class CertSpec:
+    cert_type: str = ""          # volunteer | student
+    names: list[str] = field(default_factory=list)
+    event_title: str = ""        # "7718 - Cloth Bag Making (Kyndryl India) - P - Virtual"
+    event_id: str = ""
+    work_name: str = ""          # Cloth Bag Making
+    organiser: str = ""
+    mode: str = ""               # virtual | in_person
+    word: str = ""               # program | event | activity
+    start_date: str = ""         # ISO yyyy-mm-dd
+    end_date: str = ""
+    theme: str = ""              # free text visual request
+    variant: int = 0             # background page the user picked (1-based), 0 = automatic
+    output_format: str = ""      # png | pdf
+
+    @classmethod
+    def from_dict(cls, d: Optional[dict]) -> "CertSpec":
+        d = d or {}
+        known = {k: d[k] for k in cls.__dataclass_fields__ if k in d and d[k] is not None}
+        spec = cls(**known)
+        spec.names = [str(n) for n in (spec.names or []) if str(n).strip()]
+        try:
+            spec.variant = int(spec.variant or 0)
+        except Exception:
+            spec.variant = 0
+        return spec
+
+
+@dataclass
+class CertResult:
+    text: str
+    sources: list[dict] = field(default_factory=list)
+    in_tok: int = 0
+    out_tok: int = 0
+    status: str = ""             # needs_info | preview | done | cancelled | error | idle
+    approval: Optional[dict] = None
+    preview_url: str = ""
+    design_url: str = ""
+
+
+@dataclass
+class El:
+    locator_id: str
+    text: str = ""
+    kind: str = ""
+    width: float = 0.0
+    height: float = 0.0
+    left: float = 0.0
+    top: float = 0.0
+    page_id: str = ""
+
+
+# ======================================================================= templates
+
+_tpl_lock = threading.Lock()
+_tpl_cache: dict[str, Any] = {"mtime": None, "data": None}
+
+
+def load_templates() -> dict[str, dict]:
+    with _tpl_lock:
+        try:
+            mtime = TEMPLATES_FILE.stat().st_mtime
+        except OSError:
+            return dict(DEFAULT_TEMPLATES)
+        if _tpl_cache["mtime"] != mtime:
+            try:
+                raw = json.loads(TEMPLATES_FILE.read_text("utf-8"))
+                data = {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
+                _tpl_cache.update(mtime=mtime, data={**DEFAULT_TEMPLATES, **data})
+            except Exception as err:
+                print(f"[cert] could not read {TEMPLATES_FILE}: {err}", flush=True)
+                return dict(DEFAULT_TEMPLATES)
+        return dict(_tpl_cache["data"])
+
+
+def pick_template(spec: CertSpec) -> tuple[str, dict]:
+    tpls = load_templates()
+    for key in (f"{spec.cert_type}:{spec.word}", f"{spec.cert_type}:*"):
+        if key in tpls and tpls[key].get("design_id"):
+            return key, tpls[key]
+    raise CanvaError(f"No Canva template configured for '{spec.cert_type}' certificates")
+
+
+def registry_prompt_hint() -> str:
+    """Short text for the generic chat prompt so the model uses configured templates, not search results."""
+    parts = [f"{k} -> {v['design_id']}" for k, v in load_templates().items() if v.get("design_id")]
+    return "Configured certificate templates (copy only these; never search or resize): " + "; ".join(parts) + "."
+
+
+# ======================================================================= text rules
+
+def parse_date(value: str) -> Optional[date]:
+    s = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", str(value or "").strip(), flags=re.I).replace(",", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d", "%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def fmt_date(d: date) -> str:
+    """TE style: 4 Nov 2026 (no leading zero, no comma)."""
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def title_case_name(name: str) -> str:
+    out = []
+    for w in re.sub(r"\s+", " ", name.strip()).split(" "):
+        if w.isupper() and len(w) <= 3 and "." in w:  # initials like "R.K."
+            out.append(w)
+        elif w.islower() or w.isupper():
+            out.append("-".join(p[:1].upper() + p[1:].lower() for p in w.split("-")))
+        else:
+            out.append(w)
+    return " ".join(out)
+
+
+EVENT_TITLE_RE = re.compile(
+    r"(?P<ids>\d{3,6}(?:\s*,\s*\d{3,6})*)\s*-\s*(?P<work>[^()\n]+?)\s*\((?P<org>[^)]+)\)\s*-\s*(?P<code>P|OTA)\s*-\s*(?P<city>[A-Za-z .]+)",
+)
+
+
+def apply_event_title(spec: CertSpec) -> None:
+    m = EVENT_TITLE_RE.search(spec.event_title or "")
+    if not m:
+        return
+    spec.event_title = m.group(0).strip()
+    spec.event_id = spec.event_id or m.group("ids")
+    spec.organiser = spec.organiser or m.group("org").strip()
+    if not spec.work_name:
+        spec.work_name = m.group("work").strip()
+    if not spec.mode and m.group("city").strip().lower() == "virtual":
+        spec.mode = "virtual"
+
+
+def normalise(spec: CertSpec) -> CertSpec:
+    apply_event_title(spec)
+    spec.cert_type = (spec.cert_type or "").lower().strip()
+    spec.word = (spec.word or "").lower().strip()
+    spec.mode = (spec.mode or "").lower().replace("-", "_").replace(" ", "_").strip()
+    if spec.mode in ("ipe", "inperson", "offline", "on_site", "onsite"):
+        spec.mode = "in_person"
+    spec.names = [title_case_name(n) for n in spec.names]
+    work = re.sub(r"[‘’'\"“”]", "", spec.work_name or "").strip()
+    work = re.sub(r"\s*-\s*Test Record\b", "", work, flags=re.I).strip()
+    if re.search(r"\bactivity$", work, flags=re.I):
+        work = re.sub(r"\s*\bactivity$", "", work, flags=re.I).strip()
+        spec.word = spec.word or "activity"
+    spec.work_name = re.sub(r"\s+", " ", work)
+    for attr in ("start_date", "end_date"):
+        d = parse_date(getattr(spec, attr))
+        setattr(spec, attr, d.isoformat() if d else "")
+    if spec.end_date == spec.start_date:
+        spec.end_date = ""
+    if not spec.word:
+        if spec.cert_type == "student":
+            spec.word = "program"
+        elif spec.mode == "in_person" or (spec.start_date and not spec.end_date):
+            spec.word = "event"
+        else:
+            spec.word = "program"
+    spec.output_format = (spec.output_format or EXPORT_FORMAT).lower()
+    if spec.output_format not in ("png", "pdf", "jpg"):
+        spec.output_format = "png"
+    return spec
+
+
+def missing_fields(spec: CertSpec) -> list[str]:
+    miss = []
+    if spec.cert_type not in ("volunteer", "student"):
+        miss.append("certificate type (volunteer thank-you or student completion)")
+    if not spec.names:
+        miss.append("recipient name(s), spelled exactly")
+    if not spec.work_name:
+        miss.append("program / event / activity name (or the Tech event title)")
+    if not spec.start_date:
+        miss.append("date (one day for an in-person event, or start and end dates)")
+    if spec.start_date and spec.end_date and spec.end_date < spec.start_date:
+        miss.append("dates again: the end date is before the start date")
+    return miss
+
+
+def date_phrase(spec: CertSpec) -> str:
+    start = parse_date(spec.start_date)
+    end = parse_date(spec.end_date)
+    if not start:
+        return ""
+    if spec.mode == "in_person" or not end:
+        return f"on {fmt_date(start)}"
+    return f"from {fmt_date(start)} to {fmt_date(end)}"
+
+
+def target_body(spec: CertSpec) -> str:
+    if spec.cert_type == "student":
+        return f"For successfully completing ‘{spec.work_name}’ program conducted by Team Everest {date_phrase(spec)}."
+    return f"A big thanks to you for volunteering in Team Everest ‘{spec.work_name}’ {spec.word} {date_phrase(spec)}."
+
+
+def design_title(spec: CertSpec, name: str) -> str:
+    prefix = "Student Certificate: " if spec.cert_type == "student" else "Vol Certificate: "
+    base = spec.event_title or spec.work_name
+    base = re.sub(r"\s*-\s*Test Record\b", "", base, flags=re.I)
+    return f"{prefix}{base} - {name}"[:255]
+
+
+def accent_for(spec: CertSpec) -> str:
+    low = f"{spec.theme} {spec.work_name}".lower()
+    for words, colour in ACCENTS.items():
+        if any(re.search(rf"\b{re.escape(w)}\b", low) for w in words):
+            return colour
+    seed = int(hashlib.sha1((spec.event_id or spec.work_name or "te").encode()).hexdigest(), 16)
+    return SEEDED_ACCENTS[seed % len(SEEDED_ACCENTS)]
+
+
+def choose_page(spec: CertSpec, entry: dict) -> int:
+    pages = [int(p) for p in (entry.get("pages") or [1])]
+    if spec.variant and spec.variant in pages:
+        return spec.variant
+    if spec.variant and 1 <= spec.variant <= len(pages):
+        return pages[spec.variant - 1]
+    seed = int(hashlib.sha1((spec.event_id or spec.work_name or "te").encode()).hexdigest(), 16)
+    return pages[seed % len(pages)]  # same event -> same background; different events vary
+
+
+# ======================================================================= Canva JSON parsing
+
+def parse_json(text: str) -> Any:
+    s = (text or "").strip()
+    if s.startswith("[MCP Tool Error]"):
+        s = s[len("[MCP Tool Error]"):].strip()
+    try:
+        return json.loads(s)
+    except Exception:
+        pass
+    i = s.find("{")
+    if i >= 0:
+        try:
+            return json.JSONDecoder().raw_decode(s[i:])[0]
+        except Exception:
+            pass
+    return {}
+
+
+def find_key(obj: Any, keys: tuple[str, ...], pred=None) -> Optional[str]:
+    stack = [obj]
+    while stack:
+        cur = stack.pop(0)
+        if isinstance(cur, dict):
+            for k in keys:
+                v = cur.get(k)
+                if isinstance(v, (str, int)) and str(v).strip() and (pred is None or pred(str(v))):
+                    return str(v).strip()
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+
+def find_urls(obj: Any, key_hint: str = "") -> list[str]:
+    out: list[str] = []
+    stack: list[tuple[str, Any]] = [("", obj)]
+    while stack:
+        k, cur = stack.pop(0)
+        if isinstance(cur, dict):
+            stack.extend((str(kk), vv) for kk, vv in cur.items())
+        elif isinstance(cur, list):
+            stack.extend((k, vv) for vv in cur)
+        elif isinstance(cur, str) and cur.startswith("https://") and (not key_hint or key_hint in k.lower()):
+            if cur not in out:
+                out.append(cur)
+    return out
+
+
+def is_design_id(v: str) -> bool:
+    return bool(re.fullmatch(r"D[A-Za-z0-9_-]{10}", v or ""))
+
+
+def call(sess: Any, tool: str, args: dict) -> Any:
+    """Call a Canva tool and raise CanvaError on tool-level errors (they come back as text, not exceptions)."""
+    raw = sess.call(tool, args)
+    low = (raw or "")[:600].lower()
+    if (raw or "").startswith("[MCP Tool Error]") or '"error"' in low[:80] or "permission_denied" in low:
+        raise CanvaError(f"{tool}: {raw[:400]}")
+    data = parse_json(raw)
+    if isinstance(data, dict) and isinstance(data.get("error"), (str, dict)) and not data.get("design"):
+        raise CanvaError(f"{tool}: {raw[:400]}")
+    return data if data != {} else raw
+
+
+_LOC_KEYS = ("locator_id", "locatorId", "locator")
+_TEXT_KEYS = ("text", "plain_text", "plainText", "characters", "textRegions", "textContents", "value", "content")
+_MARKUP_RE = re.compile(
+    r"<(?P<tag>[A-Za-z_][\w-]*)(?P<attrs>[^>]*?\b(?:locator_id|locatorId|id)\s*=\s*\"(?P<id>[^\"]+)\"[^>]*)>(?P<body>.*?)</(?P=tag)>",
+    re.S,
+)
+
+
+def _strings_under(node: Any) -> str:
+    parts: list[str] = []
+    stack = [node]
+    while stack:
+        cur = stack.pop(0)
+        if isinstance(cur, str):
+            parts.append(cur)
+        elif isinstance(cur, list):
+            stack[0:0] = cur
+        elif isinstance(cur, dict):
+            for k in _TEXT_KEYS:
+                if k in cur:
+                    stack.insert(0, cur[k])
+                    break
+    return "".join(parts)
+
+
+def _num(node: dict, *keys: str) -> float:
+    for k in keys:
+        v = node.get(k)
+        if isinstance(v, (int, float)):
+            return float(v)
+    for box in ("dimensions", "size", "position", "bounds", "box", "frame", "geometry", "layout"):
+        sub = node.get(box)
+        if isinstance(sub, dict):
+            for k in keys:
+                v = sub.get(k)
+                if isinstance(v, (int, float)):
+                    return float(v)
+    return 0.0
+
+
+def collect_elements(obj: Any) -> tuple[list[El], list[str]]:
+    """Find every element with a locator ID in a read-design response (JSON or markup), plus page IDs."""
+    els: list[El] = []
+    pages: list[str] = []
+    seen: set[str] = set()
+
+    def walk(node: Any, page_id: str) -> None:
+        if isinstance(node, str):
+            s = node.strip()
+            if s[:1] in "{[":
+                parsed = parse_json(s)
+                if parsed:
+                    walk(parsed, page_id)
+                    return
+            for m in _MARKUP_RE.finditer(s):
+                loc = m.group("id")
+                if loc in seen or "-" not in loc:  # a page/group wrapper: look inside it
+                    if m.group("tag").lower() == "page" and loc not in pages:
+                        pages.append(loc)
+                    walk(m.group("body"), loc if m.group("tag").lower() == "page" else page_id)
+                    continue
+                seen.add(loc)
+                body = re.sub(r"<br\s*/?>", "\n", m.group("body"))
+                text = re.sub(r"<[^>]+>", "", body)
+                kind = "image" if re.search(r"image|media|photo", m.group("tag") + m.group("attrs"), re.I) else "text"
+                els.append(El(loc, text, kind, page_id=page_id))
+                walk(m.group("body"), page_id)
+            return
+        if isinstance(node, list):
+            for x in node:
+                walk(x, page_id)
+            return
+        if not isinstance(node, dict):
+            return
+        pid = node.get("page_id") or node.get("pageId")
+        if not pid and (str(node.get("type", "")).lower() in ("page", "fixed") or ("elements" in node and isinstance(node.get("id"), str))):
+            pid = node.get("id")
+        if isinstance(pid, str) and pid:
+            page_id = pid
+            if pid not in pages:
+                pages.append(pid)
+        loc = next((node[k] for k in _LOC_KEYS if isinstance(node.get(k), str) and node.get(k)), None)
+        if loc and loc not in seen:
+            seen.add(loc)
+            typ = str(node.get("type") or node.get("element_type") or node.get("kind") or "").lower()
+            has_bg_media = isinstance(node.get("background"), dict) and bool(node["background"].get("media"))
+            if any(t in typ for t in ("image", "media", "photo", "video")) or "asset_id" in node or "media_id" in node or has_bg_media:
+                kind = "image"
+            elif any(t in typ for t in ("shape", "rect", "graphic", "path", "line", "sticker")):
+                kind = "shape"
+            elif "group" in typ:
+                kind = "group"
+            else:
+                kind = "text" if typ in ("", "text", "richtext", "rich_text", "textbox") or "text" in typ else typ
+            text = ""
+            if kind not in ("group", "image"):
+                for k in _TEXT_KEYS:
+                    if k in node and not (k == "content" and isinstance(node[k], list) and any(
+                        isinstance(c, dict) and any(lk in c for lk in _LOC_KEYS) for c in node[k]
+                    )):
+                        text = node[k] if isinstance(node[k], str) else _strings_under(node[k])
+                        break
+            els.append(El(
+                loc, text, kind,
+                width=_num(node, "width", "w"), height=_num(node, "height", "h"),
+                left=_num(node, "left", "x"), top=_num(node, "top", "y"), page_id=page_id,
+            ))
+        for v in node.values():
+            if isinstance(v, (dict, list)) or (isinstance(v, str) and ("<" in v or v.strip()[:1] in "{[")):
+                walk(v, page_id)
+
+    walk(obj, "")
+    return els, pages
+
+
+def _norm(t: str) -> str:
+    return " ".join((t or "").split()).lower()
+
+
+ROLE_RULES: list[tuple[str, re.Pattern]] = [
+    ("body", re.compile(r"volunteering in team everest|successfully completing|conducted by team everest")),
+    ("title", re.compile(r"^(thank you for volunteering|certificate of (appreciation|participation|completion)|completion certificate)")),
+    ("closing", re.compile(r"^we thank and appreciate")),
+    ("vision", re.compile(r"\bvision\b")),
+    ("website", re.compile(r"teameverest\.ngo")),
+    ("signature", re.compile(r"karthee vidya|founder\s*&\s*ceo|founder, ceo")),
+    ("greeting", re.compile(r"^(dear|this is awarded to|this certificate is (proudly )?presented to|presented to)$")),
+    ("sign", re.compile(r"^(thank ?you!?|you did it!?)$")),
+    ("decor", re.compile(r"^(certificate|of appreciation|appreciation|of participation|participation|of completion|"
+                         r"of recognition|award|thanks|team everest|vision:?|supported by)$")),
+]
+
+
+def looks_like_name(t: str) -> bool:
+    words = t.split()
+    return 1 <= len(words) <= 6 and len(t) <= 60 and not re.search(r"\d|www|@|:", t)
+
+
+def assign_roles(els: list[El], name_hint: str = "", name_locator_id: str = "") -> dict[str, El]:
+    roles: dict[str, El] = {}
+    leftovers: list[El] = []
+    for e in els:
+        t = _norm(e.text)
+        if e.kind in ("image", "shape", "group") or not t:
+            continue
+        for role, rx in ROLE_RULES:
+            if rx.search(t):
+                roles.setdefault(role, e)
+                break
+        else:
+            leftovers.append(e)
+    hint = _norm(name_hint)
+    cands = [e for e in leftovers if hint and _norm(e.text) == hint] or [e for e in leftovers if looks_like_name(e.text.strip())]
+    if cands:
+        roles["name"] = cands[0]
+    elif name_locator_id:
+        match = next((e for e in els if e.locator_id == name_locator_id), None)
+        if match:
+            roles["name"] = match
+    return roles
+
+
+def background_element(els: list[El], width: float, height: float) -> Optional[El]:
+    page_area = max(1.0, width * height)
+    imgs = [
+        e for e in els
+        if e.kind == "image" and e.locator_id != e.page_id and e.width * e.height >= 0.6 * page_area
+    ]
+    return max(imgs, key=lambda e: e.width * e.height) if imgs else None
+
+
+# ======================================================================= edit planning
+
+QUOTE_RE = re.compile(r"(?P<open>[‘'“\"])\s*(?P<work>[^‘’'“”\"]+?)\s*(?P<close>[’'”\"])")
+WORD_RE = re.compile(r"[’'”\"]\s*(?P<word>program|event|activity|virtual training)\b", re.I)
+DATES_RE = re.compile(r"\b(?P<phrase>(?:from|on|between)\b.*?)(?=\s*\.?\s*$)", re.I | re.S)
+
+
+def _simulate(text: str, ops: list[tuple[str, str]]) -> str:
+    for find, repl in ops:
+        text = text.replace(find, repl)
+    return text
+
+
+def plan_body_ops(body_el: El, spec: CertSpec) -> tuple[list[dict], list[str]]:
+    """Piece-by-piece find_and_replace keeps the template's bold program name; full replace is the fallback."""
+    body = body_el.text
+    target = target_body(spec)
+    if _norm(body) == _norm(target):
+        return [], []
+    pieces: list[tuple[str, str]] = []
+    m = QUOTE_RE.search(body)
+    if m:
+        old_work = m.group("work")
+        if old_work != spec.work_name:
+            pieces.append((old_work, spec.work_name))
+        if m.group("open") in "'\"“" and f" {m.group('open')}" in body:
+            pieces.append((f" {m.group('open')}", " ‘"))
+        if m.group("close") in "'\"”":
+            pieces.append((f"{m.group('close')} ", "’ "))
+        tail_start = m.end()
+        wm = WORD_RE.search(body, m.start("close"))
+        if spec.cert_type != "student" and wm and wm.group("word").lower() != spec.word:
+            if body.count(f" {wm.group('word')} ") == 1:
+                pieces.append((f" {wm.group('word')} ", f" {spec.word} "))
+        dm = DATES_RE.search(body, tail_start)
+        new_phrase = date_phrase(spec)
+        if dm and new_phrase and dm.group("phrase").rstrip(". ") != new_phrase:
+            pieces.append((dm.group("phrase").rstrip(". "), new_phrase))
+        if "  " in body:
+            pieces.append(("  ", " "))
+    simulated = _simulate(body, pieces)
+    if m and _norm(simulated).rstrip(".") == _norm(target).rstrip("."):
+        if not simulated.rstrip().endswith(".") and target.endswith("."):
+            pieces.append((simulated.rstrip()[-12:], simulated.rstrip()[-12:] + "."))
+        ops = [{"type": "find_and_replace_text", "locator_id": body_el.locator_id, "find_text": f, "replace_text": r}
+               for f, r in pieces if f and f != r]
+        return ops, []
+    return (
+        [{"type": "replace_text", "locator_id": body_el.locator_id, "text": target}],
+        ["Body text had an unexpected shape, so it was replaced whole (bold on the program name may be lost)."],
+    )
+
+
+def plan_text_ops(roles: dict[str, El], spec: CertSpec, name: str, title: str) -> tuple[list[dict], list[str]]:
+    ops: list[dict] = [{"type": "update_title", "title": title}]
+    warnings: list[str] = []
+    name_el = roles.get("name")
+    if not name_el:
+        raise CanvaError("Could not find the recipient-name text box in the template. Set 'name_hint' in certificate_templates.json.")
+    if name_el.text.strip() != name:
+        ops.append({"type": "replace_text", "locator_id": name_el.locator_id, "text": name})
+    if 0 < name_el.width < 520 or (len(name) > 16 and name_el.width < 630):
+        new_w = 630.0 if len(name) > 16 else 560.0
+        new_left = max(60.0, min(140.0, name_el.left + (name_el.width - new_w) / 2.0))
+        ops += [
+            {"type": "resize_element", "locator_id": name_el.locator_id, "width": new_w},
+            {"type": "position_element", "locator_id": name_el.locator_id, "top": round(name_el.top, 1), "left": round(new_left, 1)},
+        ]
+    if len(name) > 20:
+        ops.append({"type": "format_text", "locator_id": name_el.locator_id, "formatting": {"fontSize": 28}})
+    elif len(name) > 16:
+        ops.append({"type": "format_text", "locator_id": name_el.locator_id, "formatting": {"fontSize": 32}})
+    body_el = roles.get("body")
+    if body_el:
+        b_ops, b_warn = plan_body_ops(body_el, spec)
+        ops += b_ops
+        warnings += b_warn
+    else:
+        warnings.append("No body sentence found in the template; only the name and title were changed.")
+    vis = roles.get("vision")
+    if vis and "our vision" in vis.text.lower():
+        ops += [
+            {"type": "find_and_replace_text", "locator_id": vis.locator_id, "find_text": "Our Vision", "replace_text": "Vision"},
+            {"type": "find_and_replace_text", "locator_id": vis.locator_id,
+             "find_text": "Inspiring everyone to Volunteer", "replace_text": "A world where everyone is a volunteer"},
+        ]
+        if 0 < vis.width < 580:
+            ops.append({"type": "resize_element", "locator_id": vis.locator_id, "width": 620.0})
+    return ops, warnings
+
+
+def wants_background(spec: CertSpec) -> bool:
+    if THEMED_BACKGROUNDS == "never":
+        return False
+    return THEMED_BACKGROUNDS == "always" or bool(spec.theme.strip())
+
+
+# ======================================================================= job store
+
+class JobStore:
+    def __init__(self, path: Path):
+        self.path = path
+        self._lock = threading.Lock()
+
+    def _conn(self) -> sqlite3.Connection:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        c = sqlite3.connect(str(self.path), timeout=10)
+        c.execute("CREATE TABLE IF NOT EXISTS cert_jobs (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated REAL)")
+        return c
+
+    def get(self, key: str) -> Optional[dict]:
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT data FROM cert_jobs WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def put(self, key: str, job: dict) -> None:
+        job["updated"] = time.time()
+        with self._lock, self._conn() as c:
+            c.execute("INSERT OR REPLACE INTO cert_jobs (key, data, updated) VALUES (?,?,?)",
+                      (key, json.dumps(job, default=str), job["updated"]))
+
+
+STORE = JobStore(JOB_DB)
+
+
+# ======================================================================= spec extraction (1 model call)
+
+SPEC_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "intent": {"type": "string", "enum": ["new", "approve", "revise", "cancel", "other"]},
+        "cert_type": {"type": "string", "enum": ["volunteer", "student", ""]},
+        "names": {"type": "array", "items": {"type": "string"}},
+        "event_title": {"type": "string"},
+        "work_name": {"type": "string"},
+        "mode": {"type": "string", "enum": ["virtual", "in_person", ""]},
+        "word": {"type": "string", "enum": ["program", "event", "activity", ""]},
+        "start_date": {"type": "string"},
+        "end_date": {"type": "string"},
+        "theme": {"type": "string"},
+        "variant": {"type": "integer"},
+        "output_format": {"type": "string", "enum": ["png", "pdf", ""]},
+    },
+    "required": ["intent", "cert_type", "names", "event_title", "work_name", "mode", "word",
+                 "start_date", "end_date", "theme", "variant", "output_format"],
+}
+
+SPEC_SYSTEM = """You read chat messages about Team Everest certificates and return JSON only.
+Today is {today}.
+- intent: "new" = a new certificate request; "approve" = the user accepts the pending preview (yes, ok, looks good, save, commit, go ahead);
+  "revise" = change the pending preview (name, dates, background, colours, theme); "cancel" = drop it; "other" = anything else.
+- cert_type: "volunteer" (thank-you for volunteering) or "student" (a student completed a program). Empty if unclear.
+- names: every recipient name exactly as written. Never invent names.
+- event_title: the full Tech event title if given, e.g. "7718 - Cloth Bag Making (Kyndryl India) - P - Virtual".
+- work_name: only the program/event/activity name, e.g. "Cloth Bag Making".
+- mode: "virtual" or "in_person" (IPE = "in_person") only if stated. word: "program", "event" or "activity" only if stated (leave empty for IPE so it defaults to "event").
+- start_date / end_date: YYYY-MM-DD. Resolve relative dates from today. Empty if not given.
+- theme: any requested look (background, colours, motif), e.g. "green earth plantation leaves". Empty if none.
+- variant: background option number if the user picks one, else 0. output_format: "png" or "pdf" if asked.
+For "revise", fill only the fields the user wants changed and leave the rest empty; if names change, return the FULL corrected list.
+Never guess missing facts: leave them empty."""
+
+
+def _llm_json(cfg: dict, system: str, messages: list[dict]) -> tuple[dict, int, int]:
+    model = SPEC_MODEL or cfg.get("chosen") or OLLAMA_PROMPT_MODEL
+    cloud = None if SPEC_MODEL else cfg.get("cloud_cfg")
+    msgs = [{"role": "system", "content": system}] + messages
+    if cloud and (cloud.get("endpoint_url") or "").strip():
+        from openai import OpenAI
+
+        oai = OpenAI(base_url=cloud["endpoint_url"].strip(), api_key=(cloud.get("api_key") or "none").strip() or "none", timeout=60)
+        attempts = [
+            {"response_format": {"type": "json_schema", "json_schema": {"name": "cert_spec", "schema": SPEC_SCHEMA}}},
+            {"response_format": {"type": "json_object"}},
+            {},
+        ]
+        last_err: Optional[Exception] = None
+        for extra in attempts:
+            try:
+                r = oai.chat.completions.create(model=model, temperature=0, messages=msgs, **extra)
+                data = parse_json(r.choices[0].message.content or "")
+                u = r.usage
+                return (data if isinstance(data, dict) else {}), int(getattr(u, "prompt_tokens", 0) or 0), int(getattr(u, "completion_tokens", 0) or 0)
+            except Exception as err:
+                last_err = err
+        raise RuntimeError(f"spec model failed: {last_err}")
+    is_ollama_cloud = model.endswith("-cloud") or model.endswith(":cloud")
+    res = requests.post(
+        f"{OLLAMA_URL}/api/chat",
+        json={
+            "model": model, "stream": False, "think": False, "keep_alive": "30m",
+            "format": "json" if is_ollama_cloud else SPEC_SCHEMA,  # Ollama cloud has no schema-constrained output
+            "options": {"temperature": 0, "num_ctx": 8192},
+            "messages": msgs,
+        },
+        timeout=90,
+    )
+    res.raise_for_status()
+    data = res.json()
+    parsed = parse_json((data.get("message") or {}).get("content") or "")
+    return (parsed if isinstance(parsed, dict) else {}), int(data.get("prompt_eval_count") or 0), int(data.get("eval_count") or 0)
+
+
+APPROVE_RE = re.compile(r"^\s*(yes|y|yeah|yep|ok|okay|approve[d]?|commit|save( it)?|looks good|go ahead|confirm(ed)?|perfect|done|proceed)\b[\s.!]*$", re.I)
+CANCEL_RE = re.compile(r"^\s*(no|cancel|discard|drop it|stop|never ?mind)\b[\s.!]*$", re.I)
+
+
+def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -> tuple[str, dict, int, int]:
+    if job and job.get("status") == "preview":
+        if APPROVE_RE.match(message):
+            return "approve", {}, 0, 0
+        if CANCEL_RE.match(message):
+            return "cancel", {}, 0, 0
+    convo = []
+    for t in (history or [])[-6:]:
+        content = (t.get("text") or t.get("content") or "").strip()
+        if t.get("role") in ("user", "assistant") and content:
+            convo.append({"role": t["role"], "content": content[:1500]})
+    pending = ""
+    if job and job.get("status") in ("preview", "needs_info"):
+        pending = f"\n\nPending certificate ({job['status']}): {json.dumps(job.get('spec') or {}, ensure_ascii=False)}"
+    convo.append({"role": "user", "content": message + pending})
+    try:
+        data, i_t, o_t = _llm_json(cfg, SPEC_SYSTEM.format(today=date.today().isoformat()), convo)
+    except Exception as err:
+        print(f"[cert] spec extraction failed: {err}", flush=True)
+        data, i_t, o_t = {}, 0, 0
+    m = EVENT_TITLE_RE.search(message)  # regex beats the model for the structured Tech title
+    if m:
+        data["event_title"] = m.group(0)
+    intent = str(data.pop("intent", "") or "new")
+    if job and job.get("status") == "preview":
+        old_work = ((job.get("spec") or {}).get("work_name") or "").strip().lower()
+        new_work = (data.get("work_name") or "").strip().lower()
+        if intent == "revise" and new_work and old_work and new_work != old_work:
+            intent = "new"
+        elif intent in ("new", "other"):
+            new_subject = data.get("work_name") or data.get("event_title")
+            tweaks = any(data.get(k) for k in ("names", "theme", "variant", "start_date", "end_date", "output_format"))
+            if not new_subject and (intent == "new" or tweaks):
+                intent = "revise"  # "change the name to Ravi", "make it green" -> edit the pending draft
+    return intent, data, i_t, o_t
+
+
+def fix_one_name(names: list[str], new: str) -> list[str]:
+    """Replace the existing name most similar to `new` (spelling fix), keeping everyone else."""
+    from difflib import SequenceMatcher
+
+    scores = [SequenceMatcher(None, n.lower(), new.lower()).ratio() for n in names]
+    best = max(range(len(names)), key=lambda i: scores[i])
+    idx = best if scores[best] >= 0.5 else 0
+    return names[:idx] + [new] + names[idx + 1:]
+
+
+def merge(base: CertSpec, upd: dict) -> CertSpec:
+    out = asdict(base)
+    for k, v in (upd or {}).items():
+        if k not in out:
+            continue
+        if isinstance(v, list):
+            if v:
+                out[k] = v
+        elif v not in (None, "", 0):
+            out[k] = v
+    return CertSpec.from_dict(out)
+
+
+# ======================================================================= Canva steps
+
+def _progress(pid: Optional[str], primary: str, secondary: str = "", kind: str = "run") -> None:
+    emit_progress(pid, {"primary": primary, "secondary": secondary[:60], "kind": kind})
+
+
+def _open_copy(sess: Any, source_id: str, page: Optional[int], pid: Optional[str]) -> tuple[str, str]:
+    _progress(pid, "Copying certificate template", source_id, "edit")
+    args: dict[str, Any] = {"design_id": source_id, "user_intent": "Copy the Team Everest certificate template"}
+    if page:
+        args["page_numbers"] = [page]
+    data = call(sess, "copy-design", args)
+    new_id = find_key(data, ("design_id", "id"), is_design_id)
+    if not new_id:
+        raise CanvaError(f"copy-design returned no design id: {str(data)[:300]}")
+    return new_id, _edit_url(data)
+
+
+def _open_transaction(sess: Any, design_id: str, pid: Optional[str]) -> tuple[str, list[El], list[str], Any]:
+    _progress(pid, "Reading certificate layout", design_id, "read")
+    data = call(sess, "read-design", {
+        "design_id": design_id, "open_transaction": True,
+        "filter": {"fields": ["design_metadata", "page_metadata", "design_content"], "page_indices": [1]},
+        "user_intent": "Open the certificate copy for editing",
+    })
+    txn = find_key(data, ("transaction_id", "transactionId"))
+    if not txn:
+        raise CanvaError(f"read-design opened no transaction: {str(data)[:300]}")
+    els, pages = collect_elements(data)
+    return txn, els, pages, data
+
+
+def _read_txn(sess: Any, design_id: str, txn: str, fields: list[str]) -> Any:
+    return call(sess, "read-design", {
+        "design_id": design_id, "transaction_id": txn,
+        "filter": {"fields": fields, "page_indices": [1], "thumbnail_pages": [1]},
+        "user_intent": "Check the certificate draft",
+    })
+
+
+def _preview_url(data: Any) -> str:
+    urls = find_urls(data, "thumbnail") or [u for u in find_urls(data) if re.search(r"\.(png|jpe?g|webp)(\?|$)", u)]
+    return urls[0] if urls else ""
+
+
+def _edit(sess: Any, txn: str, ops: list[dict], pid: Optional[str]) -> Any:
+    _progress(pid, "Writing certificate text", f"{len(ops)} edit(s)", "edit")
+    return call(sess, "edit-design", {
+        "transaction_id": txn, "page_index": 1, "finalize": "keep_open", "operations": ops,
+        "user_intent": "Fill in the certificate details",
+    })
+
+
+def plan_theme_ops(sess: Any, spec: CertSpec, entry: dict, els: list[El], roles: dict[str, El], pages: list[str],
+                   pid: Optional[str], name: str = "") -> tuple[list[dict], Optional[dict], list[str]]:
+    """Accent colour on the title + optional generated background.
+
+    Returns (ops for the same edit call, an insert_fill op that needs a second step, notes).
+    """
+    notes: list[str] = []
+    ops: list[dict] = []
+    insert: Optional[dict] = None
+    if roles.get("title") and (spec.theme or THEMED_BACKGROUNDS == "always"):
+        ops.append({"type": "format_text", "locator_id": roles["title"].locator_id, "formatting": {"color": accent_for(spec)}})
+    if not wants_background(spec):
+        return ops, None, notes
+    w, h = int(entry.get("width") or 1200), int(entry.get("height") or 816)
+
+    def _img_progress(msg: str) -> None:
+        update_last_progress(pid, {"primary": "Creating a unique background", "secondary": msg[:60], "kind": "run"})
+
+    _progress(pid, "Creating a unique background", spec.theme or spec.work_name, "run")
+    media_id = image_gen.get_background_media_id(
+        sess, spec.theme, spec.work_name, w, h, _img_progress,
+        unique_key=f"{spec.event_id or spec.work_name}|{name}",
+    )
+    if not media_id:
+        notes.append("Background generation was unavailable, so the template background was kept.")
+        return ops, None, notes
+    alt = f"Background: {spec.theme or spec.work_name}"[:240]
+    bg = background_element(els, w, h)
+    if bg:
+        ops.append({"type": "update_fill", "locator_id": bg.locator_id, "asset_type": "image", "asset_id": media_id, "alt_text": alt})
+    elif pages:
+        insert = {"type": "insert_fill", "page_id": pages[0], "asset_type": "image", "asset_id": media_id,
+                  "alt_text": alt, "left": 0, "top": 0, "width": w, "height": h}
+    else:
+        notes.append("No background slot found in the template; kept the original background.")
+    return ops, insert, notes
+
+
+def apply_edits(sess: Any, design_id: str, txn: str, text_ops: list[dict], theme_ops: list[dict],
+                insert: Optional[dict], els: list[El], pid: Optional[str]) -> list[str]:
+    """All text + theme edits in ONE edit-design call; theme problems never block the certificate."""
+    notes: list[str] = []
+    try:
+        _edit(sess, txn, text_ops + theme_ops, pid)
+    except CanvaError as err:
+        if not theme_ops:
+            raise
+        _edit(sess, txn, text_ops, pid)
+        notes.append(f"Theme edits were skipped ({str(err)[:120]}).")
+        return notes
+    if insert:
+        before = {e.locator_id for e in els}
+        try:
+            _edit(sess, txn, [insert], pid)
+            after, _ = collect_elements(_read_txn(sess, design_id, txn, ["design_content"]))
+            new = [e for e in after if e.locator_id not in before]
+            if new:
+                _edit(sess, txn, [{"type": "layer_element", "locator_id": new[0].locator_id, "position": "back"}], pid)
+        except CanvaError as err:
+            notes.append(f"Background could not be placed ({str(err)[:120]}).")
+    return notes
+
+
+def _try_autofill(sess: Any, entry: dict, spec: CertSpec, name: str, pid: Optional[str]) -> Optional[dict]:
+    """Fast path (Canva Pro / Teams / Nonprofit plans): one autofill call instead of copy+read+edit."""
+    src = entry.get("autofill_design_id")
+    fields = entry.get("autofill_fields") or {}
+    if not (USE_AUTOFILL and src and fields):
+        return None
+    values = {
+        "name": name, "work": spec.work_name, "word": spec.word, "date_phrase": date_phrase(spec),
+        "body": target_body(spec), "title": design_title(spec, name),
+    }
+    data = {f: {"type": "text", "text": values[k]} for k, f in fields.items() if k in values}
+    _progress(pid, "Autofilling certificate", src, "edit")
+    try:
+        res = call(sess, "autofill-design", {"design_id": src, "data": data, "title": design_title(spec, name),
+                                             "user_intent": "Create a certificate from the autofill template"})
+    except CanvaError as err:
+        print(f"[cert] autofill failed, using copy/edit path: {err}", flush=True)
+        return None
+    new_id = find_key(res, ("design_id", "id"), is_design_id)
+    if not new_id:
+        return None
+    thumb = call(sess, "read-design", {"design_id": new_id, "filter": {"fields": ["design_metadata", "thumbnails"]},
+                                       "user_intent": "Preview the autofilled certificate"})
+    return {"design_id": new_id, "transaction_id": "", "preview_url": _preview_url(thumb),
+            "design_url": _edit_url(thumb) or _edit_url(res), "notes": [], "autofill": True}
+
+
+def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str]) -> dict:
+    tpl_key, entry = pick_template(spec)
+    fast = _try_autofill(sess, entry, spec, name, pid)
+    if fast:
+        fast.update(template_key=tpl_key, page=1)
+        return fast
+    page = choose_page(spec, entry)
+    design_id, edit_url = _open_copy(sess, entry["design_id"], page, pid)
+    txn, els, pages, read_data = _open_transaction(sess, design_id, pid)
+    roles = assign_roles(els, entry.get("name_hint", ""), entry.get("name_locator_id", ""))
+    text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
+    theme_ops, insert, theme_notes = plan_theme_ops(sess, spec, entry, els, roles, pages, pid, name=name)
+    notes += theme_notes + apply_edits(sess, design_id, txn, text_ops, theme_ops, insert, els, pid)
+    _progress(pid, "Rendering preview", name, "read")
+    thumb = _read_txn(sess, design_id, txn, ["thumbnails"])
+    edit_url = edit_url or _edit_url(read_data)
+    return {"design_id": design_id, "transaction_id": txn, "preview_url": _preview_url(thumb), "design_url": edit_url,
+            "template_key": tpl_key, "page": page, "notes": notes, "autofill": False}
+
+
+def _edit_url(data: Any) -> str:
+    url = find_key(data, ("edit_url", "editUrl"), lambda v: v.startswith("https://"))
+    return url or next((u for u in find_urls(data) if "/edit" in u), "")
+
+
+def revise_preview(sess: Any, job: dict, spec: CertSpec, pid: Optional[str]) -> dict:
+    """Re-plan edits against the current draft (same transaction); fall back to a fresh copy if it expired."""
+    name = spec.names[0]
+    old = CertSpec.from_dict(job.get("spec"))
+    if job.get("autofill") or not job.get("transaction_id") or spec.variant != old.variant or spec.cert_type != old.cert_type:
+        if job.get("transaction_id"):
+            _cancel_txn(sess, job["transaction_id"])
+        return build_preview(sess, spec, name, pid)
+    try:
+        cur = _read_txn(sess, job["design_id"], job["transaction_id"], ["design_content"])
+    except CanvaError:
+        return build_preview(sess, spec, name, pid)
+    _, entry = pick_template(spec)
+    els, pages = collect_elements(cur)
+    if not els:
+        return build_preview(sess, spec, name, pid)
+    roles = assign_roles(els, old.names[0] if old.names else entry.get("name_hint", ""), entry.get("name_locator_id", ""))
+    text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
+    theme_ops, insert = [], None
+    if spec.theme != old.theme:
+        theme_ops, insert, theme_notes = plan_theme_ops(sess, spec, entry, els, roles, pages, pid, name=spec.names[0])
+        notes += theme_notes
+    notes += apply_edits(sess, job["design_id"], job["transaction_id"], text_ops, theme_ops, insert, els, pid)
+    thumb = _read_txn(sess, job["design_id"], job["transaction_id"], ["thumbnails"])
+    return {**{k: job.get(k) for k in ("design_id", "transaction_id", "design_url", "template_key", "page")},
+            "preview_url": _preview_url(thumb), "notes": notes, "autofill": False}
+
+
+def _cancel_txn(sess: Any, txn: str) -> None:
+    try:
+        sess.call("edit-design", {"transaction_id": txn, "finalize": "cancel", "user_intent": "Discard certificate draft"})
+    except Exception:
+        pass
+
+
+def _commit(sess: Any, txn: str, pid: Optional[str]) -> None:
+    _progress(pid, "Saving certificate in Canva", "", "edit")
+    call(sess, "edit-design", {"transaction_id": txn, "finalize": "commit", "user_intent": "Save the approved certificate"})
+
+
+def _export(sess: Any, design_id: str, fmt: str, pid: Optional[str]) -> list[str]:
+    _progress(pid, "Exporting certificate", fmt.upper(), "run")
+    base = {"design_id": design_id, "user_intent": "Download the approved certificate"}
+    errors: list[str] = []
+    for f in ({"type": fmt, "export_quality": "pro"}, {"type": fmt}):  # "pro" quality needs a paid plan
+        try:
+            data = call(sess, "export-design", {**base, "format": f})
+            urls = [u for u in find_urls(data) if "canva.com/design" not in u and "/d/" not in u]
+            if urls:
+                return urls
+            errors.append(f"no URL in {str(data)[:120]}")
+        except CanvaError as err:
+            errors.append(str(err)[:160])
+    print(f"[cert] export failed for {design_id}: {errors}", flush=True)
+    return []
+
+
+def _make_for_name(connector: dict, source_id: str, source_name: str, spec: CertSpec, name: str) -> dict:
+    """Batch worker: copy the approved certificate, swap the name and title, commit, export."""
+    with mcp_session(connector) as sess:
+        new_id, edit_url = _open_copy(sess, source_id, None, None)
+        txn, els, _, data = _open_transaction(sess, new_id, None)
+        roles = assign_roles(els, source_name)
+        if not roles.get("name"):
+            raise CanvaError("name box not found in the approved certificate")
+        _, entry = pick_template(spec)
+        w, h = int(entry.get("width") or 1200), int(entry.get("height") or 816)
+        ops = [{"type": "update_title", "title": design_title(spec, name)},
+               {"type": "replace_text", "locator_id": roles["name"].locator_id, "text": name}]
+        bg = background_element(els, w, h)
+        if bg and wants_background(spec):
+            mid = image_gen.get_background_media_id(
+                sess, spec.theme, spec.work_name, w, h,
+                unique_key=f"{spec.event_id or spec.work_name}|{name}",
+            )
+            if mid:
+                ops.append({"type": "update_fill", "locator_id": bg.locator_id, "asset_type": "image",
+                            "asset_id": mid, "alt_text": f"Background: {spec.theme or spec.work_name}"[:240]})
+        _edit(sess, txn, ops, None)
+        _commit(sess, txn, None)
+        urls = _export(sess, new_id, spec.output_format, None)
+        return {"name": name, "design_id": new_id, "design_url": edit_url or _edit_url(data), "downloads": urls}
+
+
+# ======================================================================= public entry points
+
+def is_enabled() -> bool:
+    return PIPELINE_ENABLED
+
+
+def find_canva_connector(connectors: list[dict]) -> Optional[dict]:
+    for c in connectors or []:
+        if (c.get("provider") or "").lower() == "canva" or "canva" in (c.get("url") or "").lower():
+            return c
+    return None
+
+
+def _source(connector: dict, action: str, detail: str, out: dict, kind: str = "edit") -> dict:
+    src = {
+        "title": f"MCP · {connector.get('name', 'Canva')}: {action}", "tool": "certificate-pipeline", "action": action,
+        "detail": detail, "kind": kind, "url": connector.get("url") or "", "snippet": detail[:220],
+        "design_refs": [{"id": out.get("design_id", ""), "title": detail[:80]}] if out.get("design_id") else [],
+    }
+    for k in ("preview_url", "design_url"):
+        if str(out.get(k) or "").startswith("https://"):
+            src[k] = out[k]
+    if out.get("transaction_id"):
+        src["txn"] = out["transaction_id"]
+    return src
+
+
+def _preview_reply(spec: CertSpec, out: dict) -> str:
+    name = spec.names[0]
+    more = f"\n\nAfter you approve, I'll make the other {len(spec.names) - 1} the same way: {', '.join(spec.names[1:])}." if len(spec.names) > 1 else ""
+    look = spec.theme or "Team Everest standard"
+    lines = [
+        f"**Preview ready for {name}** ({spec.cert_type} certificate, background option {out.get('page', 1)}, look: {look}).",
+        f"- Body: {target_body(spec)}",
+        f"- Canva title: {design_title(spec, name)}",
+    ]
+    if out.get("preview_url"):
+        lines.append(f"- [Open preview image]({out['preview_url']})")
+    for n in out.get("notes") or []:
+        lines.append(f"- Note: {n}")
+    if out.get("autofill"):
+        lines.append("\nThis was made with Canva autofill and is already saved. Reply **yes** to export it, or tell me what to change.")
+    else:
+        lines.append(f"\nThis is a draft and is **not saved** on the Canva link yet. Reply **yes** to save and export as {spec.output_format.upper()}, "
+                     "or tell me what to change (name, dates, background option, theme).")
+    return "\n".join(lines) + more
+
+
+def handle_message(
+    message: str,
+    history: Optional[list[dict]],
+    cfg: dict,
+    connector: dict,
+    job_key: str,
+    progress_id: Optional[str] = None,
+) -> Optional[CertResult]:
+    """One chat turn of the certificate pipeline. `job_key` identifies the chat or Space (e.g. 'chat:65').
+
+    Returns None when the message is not a certificate action, so the caller can use normal chat.
+    """
+    job = STORE.get(job_key)
+    status = (job or {}).get("status")
+    intent, data, i_t, o_t = extract(message, history or [], cfg, job)
+
+    if intent == "approve" and status == "preview":
+        res = approve(job_key, connector, progress_id)
+        res.in_tok, res.out_tok = i_t, o_t
+        return res
+    if intent == "cancel" and status in ("preview", "needs_info"):
+        if job.get("transaction_id"):
+            with mcp_session(connector) as sess:
+                _cancel_txn(sess, job["transaction_id"])
+        job["status"] = "cancelled"
+        STORE.put(job_key, job)
+        return CertResult("Cancelled. The draft was discarded and nothing was saved.", status="cancelled", in_tok=i_t, out_tok=o_t)
+
+    has_facts = any(data.get(k) for k in ("names", "work_name", "event_title", "start_date"))
+    if intent == "other" and not has_facts and status not in ("needs_info",):
+        return None  # a question, greeting, etc. -> normal chat
+
+    revising = intent == "revise" and status == "preview" and bool(job.get("design_id"))
+    filling = status == "needs_info"
+    # "raw" = only what the user said; inferred values (word, mode) are recomputed every turn.
+    base = CertSpec.from_dict(job.get("raw") or job.get("spec")) if (revising or filling) else CertSpec()
+    if revising and len(data.get("names") or []) == 1 and len(base.names) > 1:
+        data["names"] = fix_one_name(base.names, data["names"][0])  # "the first name is Anbu K" -> keep the others
+    raw = merge(base, data)
+    spec = normalise(CertSpec.from_dict(asdict(raw)))
+    missing = missing_fields(spec)
+    if missing:
+        keep = job if revising else {}
+        STORE.put(job_key, {**keep, "status": "preview" if revising else "needs_info",
+                            "spec": asdict(spec) if not revising else keep.get("spec"),
+                            "raw": asdict(raw) if not revising else keep.get("raw"), "connector_id": connector.get("id")})
+        ask = "To make the certificate I still need:\n" + "\n".join(f"- {m}" for m in missing)
+        ask += "\n\nYou can paste the Tech event title (e.g. `7718 - Cloth Bag Making (Kyndryl India) - P - Virtual`) and the dates."
+        return CertResult(ask, status="needs_info", in_tok=i_t, out_tok=o_t)
+
+    t0 = time.time()
+    try:
+        with mcp_session(connector) as sess:
+            if revising:
+                out = revise_preview(sess, job, spec, progress_id)
+            else:
+                if status == "preview" and job.get("transaction_id"):
+                    _cancel_txn(sess, job["transaction_id"])  # a new request replaces the old draft
+                out = build_preview(sess, spec, spec.names[0], progress_id)
+    except Exception as err:
+        print(f"[cert] preview failed: {err}", flush=True)
+        hint = ""
+        if "permission" in str(err).lower():
+            hint = ("\n\nThe Canva account connected to this app can't open that template. Connect the Team Everest Canva "
+                    "account, or put a template this account owns in certificate_templates.json.")
+        return CertResult(f"I couldn't build the certificate: {str(err)[:300]}{hint}", status="error", in_tok=i_t, out_tok=o_t)
+
+    STORE.put(job_key, {"status": "preview", "spec": asdict(spec), "raw": asdict(raw), "connector_id": connector.get("id"), **out})
+    print(f"[cert] preview {out.get('design_id')} in {time.time() - t0:.1f}s", flush=True)
+    if re.search(r'\bfinalize\s*=\s*["\']?commit\b|\bcommit\s+(?:the\s+edits\s+)?immediately\b', message, re.I):
+        res = approve(job_key, connector, progress_id)
+        res.in_tok += i_t
+        res.out_tok += o_t
+        return res
+    title = design_title(spec, spec.names[0])
+    approval = {
+        "title": f"Save & export certificate{'s' if len(spec.names) > 1 else ''}",
+        "summary": f"{len(spec.names)} × {spec.cert_type} · ‘{spec.work_name}’ {date_phrase(spec)}",
+        "args": {"job_key": job_key},
+    }
+    return CertResult(
+        _preview_reply(spec, out), sources=[_source(connector, "Certificate preview ready", title, out)],
+        in_tok=i_t, out_tok=o_t, status="preview", approval=approval,
+        preview_url=out.get("preview_url", ""), design_url=out.get("design_url", ""),
+    )
+
+
+def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) -> CertResult:
+    """Commit the previewed draft, export it, then build the remaining names in parallel."""
+    job = STORE.get(job_key)
+    if not job or job.get("status") != "preview":
+        return CertResult("There is no certificate preview waiting for approval.", status="idle")
+    spec = CertSpec.from_dict(job.get("spec"))
+    first = spec.names[0]
+    notes: list[str] = []
+    try:
+        with mcp_session(connector) as sess:
+            if job.get("transaction_id"):
+                try:
+                    _commit(sess, job["transaction_id"], progress_id)
+                except CanvaError as err:
+                    if not re.search(r"transaction|expired|not found|invalid", str(err), re.I):
+                        raise
+                    notes.append("The draft session had expired, so I rebuilt the same certificate and saved it.")
+                    fresh = build_preview(sess, spec, first, progress_id)
+                    job.update(fresh)
+                    if fresh.get("transaction_id"):
+                        _commit(sess, fresh["transaction_id"], progress_id)
+            downloads = _export(sess, job["design_id"], spec.output_format, progress_id)
+    except Exception as err:
+        return CertResult(f"Saving failed: {str(err)[:300]}. The draft is still open; reply **yes** to retry.", status="error")
+
+    results = [{"name": first, "design_id": job["design_id"], "design_url": job.get("design_url", ""), "downloads": downloads}]
+    failed: list[str] = []
+    rest = spec.names[1:]
+    if rest:
+        _progress(progress_id, "Making the other certificates", f"{len(rest)} name(s)", "edit")
+        with ThreadPoolExecutor(max_workers=min(BATCH_WORKERS, len(rest))) as pool:
+            futs = {pool.submit(_make_for_name, connector, job["design_id"], first, spec, n): n for n in rest}
+            for fut in as_completed(futs):
+                n = futs[fut]
+                try:
+                    results.append(fut.result())
+                    update_last_progress(progress_id, {"primary": "Making the other certificates",
+                                                        "secondary": f"{len(results) - 1}/{len(rest)} done", "kind": "edit"})
+                except Exception as err:
+                    failed.append(f"{n} ({str(err)[:120]})")
+    order = {n: i for i, n in enumerate(spec.names)}
+    results.sort(key=lambda r: order.get(r["name"], 999))
+    job.update(status="done", results=results, failed=failed)
+    STORE.put(job_key, job)
+
+    lines = [f"Saved {len(results)} certificate{'s' if len(results) != 1 else ''} in Canva:"]
+    for r in results:
+        dl = " · ".join(f"[download {i + 1}]({u})" for i, u in enumerate(r["downloads"])) or "export link unavailable"
+        link = f"[Canva]({r['design_url']})" if r.get("design_url") else r["design_id"]
+        lines.append(f"- **{r['name']}**: {link} · {dl}")
+    if failed:
+        lines.append("\nNot made (reply with the names to retry): " + "; ".join(failed))
+    for n in notes:
+        lines.append(f"\nNote: {n}")
+    srcs = [_source(connector, "Certificate saved", design_title(spec, r["name"]),
+                    {"design_id": r["design_id"], "design_url": r.get("design_url", "")}) for r in results]
+    return CertResult("\n".join(lines), sources=srcs, status="done", design_url=results[0].get("design_url", ""))
+
+
+# ======================================================================= admin helper
+
+def inspect_design(connector: dict, design_id: str) -> dict:
+    """Show how the pipeline sees a template: elements, detected roles, background slot. Cancels its transaction."""
+    with mcp_session(connector) as sess:
+        txn, els, pages, raw = _open_transaction(sess, design_id, None)
+        _cancel_txn(sess, txn)
+    roles = assign_roles(els)
+    return {
+        "pages": pages,
+        "elements": [asdict(e) for e in els],
+        "roles": {k: {"locator_id": v.locator_id, "text": v.text[:120]} for k, v in roles.items()},
+        "raw_preview": json.dumps(raw, default=str)[:3000] if not isinstance(raw, str) else raw[:3000],
+    }
+
+
+if __name__ == "__main__":  # python -m backend.services.certificate_service inspect <design_id> <connector_id>
+    import sys
+
+    import db
+
+    if len(sys.argv) >= 4 and sys.argv[1] == "inspect":
+        conns = db.get_mcp_connectors_by_ids([int(sys.argv[3])], None, is_admin=True)
+        print(json.dumps(inspect_design(conns[0], sys.argv[2]), indent=2, ensure_ascii=False))
+    else:
+        print("usage: python -m backend.services.certificate_service inspect <design_id> <connector_id>")

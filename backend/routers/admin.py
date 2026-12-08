@@ -1,0 +1,89 @@
+"""Admin database explorer endpoints (/api/admin/*)."""
+from fastapi import APIRouter, Depends, HTTPException
+
+import db
+from backend.deps import require_admin
+from backend.schemas import CloudModelRequest, UserCloudLimitRequest
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+_ALLOWED_TABLES = {"extractions", "keys", "api_keys", "users"}
+
+
+@router.get("/database")
+def get_admin_database(user_and_key=Depends(require_admin)):
+    """Return full database tables and aggregate stats for admin users."""
+    return {
+        "ok": True,
+        "summary": db.get_db_summary(),
+        "extractions": db.get_admin_extractions(limit=250),
+        "api_keys": db.get_all_api_keys(),
+        "users": db.get_all_users(),
+        "cloud_models": db.list_cloud_models(),
+    }
+
+
+@router.post("/cloud-models")
+def save_cloud_model(req: CloudModelRequest, user_and_key=Depends(require_admin)):
+    """Add or update an Ollama Cloud or OpenAI-compatible cloud model."""
+    mid = (req.id or "").strip()
+    if not mid:
+        raise HTTPException(status_code=400, detail="Model ID is required")
+    return db.upsert_cloud_model(
+        model_id=mid,
+        label=(req.label or "").strip() or mid,
+        provider=(req.provider or "ollama-cloud").strip(),
+        endpoint_url=(req.endpoint_url or "").strip(),
+        api_key=(req.api_key or "").strip(),
+        enabled=bool(req.enabled),
+    )
+
+
+@router.delete("/cloud-models/{model_id:path}")
+def remove_cloud_model(model_id: str, user_and_key=Depends(require_admin)):
+    """Delete a cloud model."""
+    if not db.delete_cloud_model(model_id):
+        raise HTTPException(status_code=404, detail="Cloud model not found")
+    return {"ok": True}
+
+
+@router.put("/users/{user_id}/limits")
+def set_user_cloud_limits(user_id: int, req: UserCloudLimitRequest, user_and_key=Depends(require_admin)):
+    """Update per-user cloud model access and request/token quotas."""
+    updated = db.update_user_cloud_limits(
+        user_id=user_id,
+        allow_cloud=req.allow_cloud,
+        cloud_request_limit=max(0, req.cloud_request_limit),
+        cloud_token_limit=max(0, req.cloud_token_limit),
+        allowed_cloud_models=(req.allowed_cloud_models or "*").strip() or "*",
+        reset_usage=req.reset_usage,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found")
+    return updated
+
+
+@router.delete("/database/{table}/{row_id}")
+def delete_database_row(table: str, row_id: int, user_and_key=Depends(require_admin)):
+    """Delete a single record from extractions, api_keys, or users (admin only)."""
+    if table not in _ALLOWED_TABLES:
+        raise HTTPException(status_code=400, detail="Invalid table name")
+    user, _ = user_and_key
+    if table == "users" and row_id == user["id"]:
+        raise HTTPException(status_code=400, detail="Cannot delete your own active admin account")
+    deleted = db.admin_delete_row(table, row_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Record not found")
+    return {"ok": True, "deleted": 1}
+
+
+@router.delete("/database/{table}")
+def clear_database_table(table: str, user_and_key=Depends(require_admin)):
+    """Clear all records from extractions, api_keys, or users (admin only)."""
+    if table not in _ALLOWED_TABLES:
+        raise HTTPException(status_code=400, detail="Invalid table name")
+    user, _ = user_and_key
+    count = db.admin_clear_table(
+        table,
+        exclude_user_id=user["id"] if table == "users" else None,
+    )
+    return {"ok": True, "deleted": count}

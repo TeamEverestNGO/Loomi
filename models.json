@@ -1,0 +1,9 @@
+[
+  {
+    "id": "chandra",
+    "label": "Chandra 2",
+    "kind": "chandra",
+    "url": "http://127.0.0.1:8100/v1",
+    "model": "chandra"
+  }
+]

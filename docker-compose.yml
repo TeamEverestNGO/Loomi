@@ -1,0 +1,42 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: chandra-ocr-backend
+    restart: unless-stopped
+    # Host networking lets the backend reach localhost-bound Ollama (11434) and chandra-vllm (8100).
+    # On Coolify/cloud bridge setups, switch this to a shared bridge network and set API_UPSTREAM=backend:8090.
+    network_mode: host
+    environment:
+      HOST: 0.0.0.0
+      PORT: ${BACKEND_PORT:-8091}
+      CHANDRA_DB_PATH: /app/data/chandra.db
+      VLLM_URL: ${VLLM_URL:-http://127.0.0.1:8100/v1}
+      VLLM_MODEL: ${VLLM_MODEL:-chandra}
+      OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434}
+      OLLAMA_PROMPT_MODEL: ${OLLAMA_PROMPT_MODEL:-qwen3.6:35b}
+      AUTHENTIK_URL: ${AUTHENTIK_URL:-https://authentik.teameverest.ngo}
+      AUTHENTIK_FLOW: ${AUTHENTIK_FLOW:-default-authentication-flow}
+      AUTHENTIK_API_TOKEN: ${AUTHENTIK_API_TOKEN:-}
+    volumes:
+      - chandra_data:/app/data
+      - whisper_cache:/root/.cache/huggingface
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: chandra-ocr-frontend
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NGINX_PORT: ${FRONTEND_PORT:-8092}
+      API_UPSTREAM: ${API_UPSTREAM:-127.0.0.1:8091}
+
+volumes:
+  chandra_data:
+  whisper_cache:

@@ -1,0 +1,235 @@
+"""External developer API endpoints (/v1/models, /v1/skills, /v1/ocr, /v1/ocr/multi)."""
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+
+import db
+from backend.config import load_models
+from backend.deps import get_current_user, require_user
+from backend.services.ocr_engine import execute_ocr_multi_upload, execute_ocr_upload
+
+router = APIRouter(tags=["v1"])
+
+
+def _can_access_skill(skill: Optional[dict], user: Optional[dict]) -> bool:
+    if not skill:
+        return False
+    if skill.get("user_id") is None:
+        return True
+    if not user:
+        return False
+    return skill.get("user_id") == user["id"] or user.get("role") == "admin"
+
+
+def _find_skill(ref: Optional[str], user: Optional[dict]) -> Optional[dict]:
+    raw = (ref or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("skill:") or raw.isdigit():
+        try:
+            sid = int(raw.split(":", 1)[1] if ":" in raw else raw)
+            s = db.get_skilled_model(sid)
+            return s if _can_access_skill(s, user) else None
+        except ValueError:
+            return None
+    if user:
+        needle = raw.lower()
+        for s in db.list_skilled_models(user["id"]):
+            if str(s.get("name") or "").strip().lower() == needle:
+                return s
+    return None
+
+
+def _resolve_v1_target(
+    request: Request,
+    model: Optional[str],
+    skill: Optional[str],
+    text_model: Optional[str],
+    prompt: Optional[str],
+    user: Optional[dict],
+) -> tuple[str, Optional[str], Optional[str], Optional[dict]]:
+    """Resolve (ocr_model, resolved_text_model, effective_prompt, skill_row) from form or query params."""
+    qp = request.query_params
+    model_val = (model or qp.get("model") or "").strip()
+    skill_val = (skill or qp.get("skill") or "").strip()
+    tm_val = (text_model or qp.get("text_model") or "").strip()
+    prompt_val = prompt if prompt is not None else qp.get("prompt")
+
+    ocr_models = load_models()
+    resolved_skill = None
+    resolved_tm: Optional[str] = tm_val or None
+    ocr_model = "chandra"
+
+    if skill_val:
+        resolved_skill = _find_skill(skill_val, user)
+        if not resolved_skill:
+            raise HTTPException(status_code=404, detail=f"Skill '{skill_val}' not found")
+        resolved_tm = f"skill:{resolved_skill['id']}"
+        ocr_model = model_val if model_val in ocr_models else "chandra"
+    elif tm_val.startswith("skill:"):
+        resolved_skill = _find_skill(tm_val, user)
+        if not resolved_skill:
+            raise HTTPException(status_code=404, detail=f"Skill '{tm_val}' not found")
+        resolved_tm = f"skill:{resolved_skill['id']}"
+        ocr_model = model_val if model_val in ocr_models else "chandra"
+    elif model_val:
+        if model_val in ocr_models:
+            ocr_model = model_val
+        else:
+            resolved_skill = _find_skill(model_val, user)
+            if resolved_skill:
+                resolved_tm = f"skill:{resolved_skill['id']}"
+            elif model_val.startswith("skill:"):
+                raise HTTPException(status_code=404, detail=f"Skill '{model_val}' not found")
+            else:
+                ocr_model = model_val
+
+    return ocr_model, resolved_tm, prompt_val, resolved_skill
+
+
+@router.get("/v1/models")
+def v1_models(user_and_key=Depends(get_current_user)):
+    """OpenAI-compatible models list, prioritizing Chandra 2 and including accessible skills."""
+    user, _ = user_and_key
+    models = load_models()
+    data = [
+        {
+            "id": m["id"],
+            "object": "model",
+            "created": 1700000000,
+            "owned_by": "chandra-ocr",
+            "permission": [],
+            "root": m["id"],
+            "parent": None,
+        }
+        for m in models.values()
+    ]
+    if user:
+        for s in db.list_skilled_models(user["id"]):
+            data.append(
+                {
+                    "id": f"skill:{s['id']}",
+                    "name": s["name"],
+                    "object": "model",
+                    "created": 1700000000,
+                    "owned_by": s.get("username") or "user",
+                    "permission": [],
+                    "root": s.get("base_model") or "chandra",
+                    "parent": None,
+                }
+            )
+    return {"object": "list", "data": data}
+
+
+@router.get("/v1/skills")
+@router.get("/api/v1/skills")
+def v1_skills(user_and_key=Depends(require_user)):
+    """List skilled models available to the authenticated API key or user."""
+    user, _ = user_and_key
+    return [
+        {
+            "id": s["id"],
+            "model_id": f"skill:{s['id']}",
+            "name": s["name"],
+            "base_model": s["base_model"],
+            "web_search_default": bool(s.get("web_search_default")),
+        }
+        for s in db.list_skilled_models(user["id"])
+    ]
+
+
+@router.post("/v1/ocr")
+@router.post("/api/v1/ocr")
+def external_ocr_endpoint(
+    request: Request,
+    file: UploadFile = File(...),
+    model: Optional[str] = Form(None),
+    skill: Optional[str] = Form(None),
+    text_model: Optional[str] = Form(None),
+    format: Optional[str] = Form(None),
+    prompt: Optional[str] = Form(None),
+    user_and_key=Depends(get_current_user),
+):
+    """Standard OCR API for external integrations (cURL, mobile apps, n8n, Python). Supports skills."""
+    user, key = user_and_key
+    ocr_model, resolved_tm, eff_prompt, skill_row = _resolve_v1_target(
+        request, model, skill, text_model, prompt, user
+    )
+    try:
+        res = execute_ocr_upload(
+            file,
+            ocr_model,
+            user,
+            key,
+            method="vllm-api",
+            custom_prompt=eff_prompt,
+            text_model=resolved_tm,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"OCR execution failed: {e}")
+
+    out = {
+        "id": f"ext-{res['ext_id']}",
+        "filename": res["filename"],
+        "model": f"skill:{skill_row['id']}" if skill_row else res["model"],
+        "text": res["text"],
+        "took": res["took"],
+        "usage": {
+            "prompt_tokens": res["prompt_tokens"],
+            "completion_tokens": res["completion_tokens"],
+            "total_tokens": res["total_tokens"],
+        },
+    }
+    if skill_row:
+        out["skill"] = {"id": skill_row["id"], "name": skill_row["name"]}
+    return out
+
+
+@router.post("/v1/ocr/multi")
+@router.post("/api/v1/ocr/multi")
+def external_ocr_multi_endpoint(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    model: Optional[str] = Form(None),
+    skill: Optional[str] = Form(None),
+    text_model: Optional[str] = Form(None),
+    prompt: Optional[str] = Form(None),
+    user_and_key=Depends(get_current_user),
+):
+    """Multi-file OCR API supporting batch uploads and skilled models."""
+    user, key = user_and_key
+    ocr_model, resolved_tm, eff_prompt, skill_row = _resolve_v1_target(
+        request, model, skill, text_model, prompt, user
+    )
+    try:
+        res = execute_ocr_multi_upload(
+            files,
+            ocr_model,
+            user,
+            key,
+            custom_prompt=eff_prompt,
+            text_model=resolved_tm,
+            base_method="vllm-api-multi" if len(files) > 1 else "vllm-api",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"OCR execution failed: {e}")
+
+    out = {
+        "id": f"ext-{res['ext_id']}",
+        "filename": res["filename"],
+        "model": f"skill:{skill_row['id']}" if skill_row else res["model"],
+        "text": res["text"],
+        "took": res["took"],
+        "usage": {
+            "prompt_tokens": res["prompt_tokens"],
+            "completion_tokens": res["completion_tokens"],
+            "total_tokens": res["total_tokens"],
+        },
+    }
+    if skill_row:
+        out["skill"] = {"id": skill_row["id"], "name": skill_row["name"]}
+    return out

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="espresso" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#503424" />
+      <stop offset="100%" stop-color="#7c5137" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#espresso)" stroke="#d8b694" stroke-opacity="0.45" stroke-width="2" />
+  <path d="M32 15l3.6 10.4L46 29l-10.4 3.6L32 43l-3.6-10.4L18 29l10.4-3.6L32 15z" fill="#fff6ec" />
+  <circle cx="46" cy="18" r="3" fill="#e6c39e" />
+</svg>

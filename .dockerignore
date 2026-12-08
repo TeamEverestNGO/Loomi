@@ -1,0 +1,14 @@
+.git
+.gitignore
+node_modules
+frontend/node_modules
+frontend/dist
+static
+__pycache__
+*.pyc
+*.pyo
+*.log
+chandra.db
+chandra.db-*
+data
+.env
