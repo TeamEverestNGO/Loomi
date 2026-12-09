@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, UploadCloud } from 'lucide-react';
+import { UploadCloud } from 'lucide-react';
 import { isSupportedUploadFile, UNSUPPORTED_FILE_MSG } from '../lib/mediaFiles';
 import Composer from './Composer';
 import ChatView, { ChatSkeleton, recordToConversation } from './ChatView';
+import ChandraMark from './ChandraMark';
 
 const greeting = () => {
   const h = new Date().getHours();
@@ -113,14 +114,7 @@ export default function HomeDashboard({
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center gap-6 px-4 py-6 sm:px-6 sm:py-8">
         {/* Hero */}
         <div className="text-center animate-rise">
-          <span
-            className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-full text-white"
-            style={{
-              background: 'linear-gradient(135deg, rgb(var(--accent)), rgb(var(--gradient-end)))',
-              boxShadow: '0 8px 32px -6px rgb(var(--accent) / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.25)',
-            }}>
-            <Sparkles size={24} />
-          </span>
+          <ChandraMark size={72} className="mx-auto mb-4" />
           <h2 className="font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl">
             {greeting()}{name ? <>, <span className="accent-gradient-text">{titleCase(name)}</span></> : ''}
           </h2>

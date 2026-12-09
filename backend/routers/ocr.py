@@ -133,35 +133,44 @@ def post_message(
     finally:
         finish_progress(pid)
 
-    shown = display_model(res["used_model"] or text_model, user)
-    total = res["prompt_tokens"] + res["completion_tokens"]
-    names = ", ".join(a["name"] for a in res["attachments"])
-    meta = {
-        "kind": res["kind"],
-        "sources": res["sources"],
-        "steps": steps,
-        "attachments": res["attachments"],  # raw text stays server-side
-    }
+    try:
+        shown = display_model(res["used_model"] or text_model, user)
+        total = res["prompt_tokens"] + res["completion_tokens"]
+        names = ", ".join(a["name"] for a in res["attachments"])
+        meta = {
+            "kind": res["kind"],
+            "sources": res["sources"],
+            "steps": steps,
+            "attachments": res["attachments"],  # raw text stays server-side
+        }
 
-    if ext:
-        db.add_chat_message(ext["id"], "user", q or f"Attached: {names}")
-        db.add_chat_message(ext["id"], "assistant", res["text"], model=shown, sources=res["sources"], tokens=total, took=res["took"])
-        db.merge_extraction_meta(ext["id"], {"attachments": res["attachments"]})
-        ext_id = ext["id"]
-    else:
-        ext_id = db.record_extraction(
-            user_id=user["id"],
-            api_key_id=key["id"] if key else None,
-            filename=names[:80] or "Conversation",
-            model=shown,
-            method=f"web-{res['kind']}",
-            prompt_tokens=res["prompt_tokens"],
-            completion_tokens=res["completion_tokens"],
-            took_seconds=res["took"],
-            text=res["text"],
-            prompt=q,
-            meta=meta,
-        )
+        if ext:
+            db.add_chat_message(ext["id"], "user", q or f"Attached: {names}")
+            db.add_chat_message(ext["id"], "assistant", res["text"], model=shown, sources=res["sources"], tokens=total, took=res["took"])
+            db.merge_extraction_meta(ext["id"], {"attachments": res["attachments"]})
+            ext_id = ext["id"]
+        else:
+            ext_id = db.record_extraction(
+                user_id=user["id"],
+                api_key_id=key["id"] if key else None,
+                filename=names[:80] or "Conversation",
+                model=shown,
+                method=f"web-{res['kind']}",
+                prompt_tokens=res["prompt_tokens"],
+                completion_tokens=res["completion_tokens"],
+                took_seconds=res["took"],
+                text=res["text"],
+                prompt=q,
+                meta=meta,
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        rid = uuid.uuid4().hex[:8]
+        print(f"[messages:save:{rid}] {e!r}", flush=True)
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to save result. (ref {rid})")
     return {
         "extraction_id": ext_id,
         "kind": res["kind"],

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="none">
+  <!-- Flat 2D astronaut with laptop -->
+  <g stroke="#29263B" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Backpack -->
+    <rect x="64" y="88" width="72" height="54" rx="16" fill="#CBD5E1"/>
+    <!-- Crossed legs -->
+    <path d="M76 144 C64 156 76 172 98 168 L112 152" fill="#F8FAFC"/>
+    <path d="M124 144 C136 156 124 172 102 168 L88 152" fill="#F8FAFC"/>
+    <!-- Torso -->
+    <rect x="72" y="92" width="56" height="54" rx="20" fill="#F8FAFC"/>
+    <!-- Helmet -->
+    <circle cx="100" cy="60" r="35" fill="#F8FAFC"/>
+    <!-- Visor with screen glow -->
+    <rect x="75" y="43" width="50" height="32" rx="15" fill="#334155"/>
+    <path d="M84 51 C92 48 104 49 112 52" stroke="#93C5FD" stroke-width="4"/>
+    <!-- Laptop -->
+    <rect x="64" y="122" width="72" height="44" rx="8" fill="#E2E8F0"/>
+    <circle cx="100" cy="144" r="5" fill="#64748B" stroke="none"/>
+    <!-- Hands typing -->
+    <circle cx="72" cy="126" r="8" fill="#94A3B8"/>
+    <circle cx="128" cy="126" r="8" fill="#94A3B8"/>
+  </g>
+</svg>

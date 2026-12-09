@@ -16,8 +16,11 @@ import SkillsModal from './components/SkillsModal';
 import McpConnectorsModal from './components/McpConnectorsModal';
 import DotsWorkspace from './components/DotsWorkspace';
 import AdminDatabasePage from './components/AdminDatabaseModal';
+import TemporalLoom from './components/TemporalLoom';
+import AsteroidBeltBackground from './components/AsteroidBeltBackground';
+import AstronautLoader from './components/AstronautLoader';
 
-const BASE_TITLE = 'Chandra OCR';
+const BASE_TITLE = 'Loomi';
 const TOAST_MS = 2800;
 const SIDEBAR_KEY = 'chandra.sidebarOpen.v1';
 const isTyping = (t) =>
@@ -489,16 +492,18 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-canvas bg-dots text-ink">
-        <div className="flex animate-rise flex-col items-center gap-4" role="status">
-          <span className="relative grid h-14 w-14 place-items-center rounded-2xl bg-accent text-accent-ink shadow-glow-accent">
-            <Loader2 className="h-6 w-6 animate-spin" />
-          </span>
-          <div className="text-center">
-            <p className="text-sm font-bold tracking-tight text-ink">{BASE_TITLE}</p>
-            <p className="mt-0.5 text-xs text-muted">Checking your session…</p>
-          </div>
-        </div>
+      <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-canvas text-ink">
+        <AsteroidBeltBackground
+          dark={dark}
+          busy
+          className="!fixed inset-0 z-0 pointer-events-none"
+        />
+        <AstronautLoader
+          size="lg"
+          label={BASE_TITLE}
+          sublabel="Checking your session…"
+          className="relative z-10 animate-rise p-6"
+        />
       </div>
     );
   }
@@ -519,7 +524,11 @@ export default function App() {
 
   return (
     <div className="relative flex h-full overflow-hidden bg-canvas text-ink antialiased">
-      <div aria-hidden="true" className="hv-backdrop" />
+      <AsteroidBeltBackground
+        dark={dark}
+        busy={progress.busy}
+        className="!fixed inset-0 z-0 pointer-events-none"
+      />
       <a
         href="#main"
         className="sr-only z-[60] rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-ink focus:not-sr-only focus:fixed focus:left-3 focus:top-3">

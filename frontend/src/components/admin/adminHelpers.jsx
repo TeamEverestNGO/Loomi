@@ -1,4 +1,4 @@
-import { Cloud, Key, Layers, ShieldCheck, Users } from 'lucide-react';
+import { Key, Layers, ShieldCheck, Users } from 'lucide-react';
 
 export const PAGE_SIZE = 50;
 export const DAYS = 14;
@@ -190,14 +190,5 @@ export const TABS = {
       { key: '_tokens', label: 'Tokens used', align: 'right', render: (r) => <span className="font-bold tabular-nums text-ink">{compact(r._tokens)}</span> },
       dateCol('created_at', 'Joined'),
     ],
-  },
-  cloud: {
-    label: 'Cloud & Limits', icon: Cloud, dataKey: 'cloud_models', hotkey: '4',
-    searchIn: ['id', 'label', 'provider'],
-    filterOf: () => '',
-    defaultSort: { key: 'id', dir: 'asc' },
-    empty: 'No cloud models configured.',
-    csv: [['ID', 'id'], ['Label', 'label'], ['Provider', 'provider'], ['Enabled', 'enabled']],
-    columns: [],
   },
 };

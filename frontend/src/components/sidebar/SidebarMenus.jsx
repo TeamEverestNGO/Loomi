@@ -1,14 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, Sparkles, Star, StarOff, Trash2 } from 'lucide-react';
+import { ChevronRight, Star, StarOff, Trash2 } from 'lucide-react';
 import { focus, gradient, rowActive, rowIdle } from './sidebarHelpers';
+import ChandraMark from '../ChandraMark';
 
 export function Logo() {
   return (
-    <span
-      className="grid h-7 w-7 flex-none place-items-center rounded-lg"
-      style={{ background: gradient, boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.25)' }}>
-      <Sparkles size={14} className="text-accent-ink" />
+    <span className="grid h-7 w-7 flex-none place-items-center">
+      <ChandraMark size={20} flow={false} />
     </span>
   );
 }

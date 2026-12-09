@@ -14,6 +14,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 import db
 from backend.services.mcp_oauth import build_oauth_provider
+from backend.services.zoho_files import enrich_with_attachments
 
 _MAX_TOOL_RESULT_CHARS = 14000
 
@@ -161,7 +162,7 @@ def discover_mcp_tools(
     return _run_coro(_run)
 
 
-def _format_tool_output(result: Any) -> str:
+def _format_tool_output(result: Any, truncate: bool = True) -> str:
     """Flatten MCP CallToolResult into a readable string for the LLM."""
     parts: list[str] = []
     structured = getattr(result, "structuredContent", None)
@@ -180,6 +181,22 @@ def _format_tool_output(result: Any) -> str:
                 except Exception:
                     pass
             parts.append(str(text))
+        elif btype == "resource":
+            res_obj = getattr(block, "resource", None)
+            blob = getattr(res_obj, "blob", None) if res_obj else None
+            mime = str(getattr(res_obj, "mimeType", "") or "").lower() if res_obj else ""
+            if blob and ("pdf" in mime or "image" in mime or str(blob).startswith("JVBERi0")):
+                try:
+                    import base64
+                    from backend.services.zoho_files import extract_bytes
+                    ext = ".pdf" if ("pdf" in mime or str(blob).startswith("JVBERi0")) else ".png"
+                    raw = base64.b64decode(blob)
+                    parts.append(f"[MCP resource extracted via OCR]\n{extract_bytes(raw, 'resource' + ext)}")
+                    continue
+                except Exception as err:
+                    parts.append(f"[Could not extract MCP resource ({mime}): {err}]")
+                    continue
+            parts.append(json.dumps(block.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"), default=str))
         elif btype == "image":
             parts.append(f"[Image omitted ({getattr(block, 'mimeType', 'image')})]")
         elif hasattr(block, "model_dump"):
@@ -189,9 +206,21 @@ def _format_tool_output(result: Any) -> str:
     joined = "\n\n".join(p.strip() for p in parts if str(p).strip()) or "OK (empty tool response)"
     if getattr(result, "isError", False):
         joined = f"[MCP Tool Error] {joined}"
-    if len(joined) > _MAX_TOOL_RESULT_CHARS:
+    if truncate and len(joined) > _MAX_TOOL_RESULT_CHARS:
         return joined[:_MAX_TOOL_RESULT_CHARS] + "\n\n...[truncated]"
     return joined
+
+
+def _finalize(connector: dict, text: str) -> str:
+    url = (connector.get("url") or "").lower()
+    if "zoho" in url or (connector.get("provider") or "").lower() == "zoho":
+        try:
+            text = enrich_with_attachments(text)
+        except Exception as err:
+            text += f"\n\n[Attachment processing failed: {err}]"
+    if len(text) > _MAX_TOOL_RESULT_CHARS:
+        text = text[:_MAX_TOOL_RESULT_CHARS] + "\n\n...[truncated]"
+    return text
 
 
 def call_mcp_tool(connector: dict, tool_name: str, arguments: Optional[dict[str, Any]] = None) -> str:
@@ -209,9 +238,9 @@ def call_mcp_tool(connector: dict, tool_name: str, arguments: Optional[dict[str,
     async def _run():
         async def _call(session: ClientSession) -> str:
             res = await session.call_tool(tool_name, args)
-            return _format_tool_output(res)
+            return _format_tool_output(res, truncate=False)
 
-        return await _open_and_run(url, transport, eff_headers, _call, auth=auth_provider)
+        return _finalize(connector, await _open_and_run(url, transport, eff_headers, _call, auth=auth_provider))
 
     return _run_coro(_run)
 
@@ -264,7 +293,7 @@ class McpSession:
                 try:
                     res = await session.call_tool(tool_name, args)
                     if not fut.done():
-                        fut.set_result(_format_tool_output(res))
+                        fut.set_result(_format_tool_output(res, truncate=False))
                 except Exception as exc:  # one failed call must not kill the session
                     if not fut.done():
                         fut.set_exception(RuntimeError(unwrap_exception(exc)))
@@ -296,7 +325,7 @@ class McpSession:
         fut: Future = Future()
         self._inflight.add(fut)
         self._loop.call_soon_threadsafe(self._queue.put_nowait, (tool_name, args, fut))
-        return fut.result(timeout=timeout)
+        return _finalize(self.connector, fut.result(timeout=timeout))
 
     def close(self) -> None:
         if self._closed:

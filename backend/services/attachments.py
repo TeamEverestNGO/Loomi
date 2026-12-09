@@ -121,11 +121,12 @@ def process_attachments(
     visual = [(n, d) for n, d, k in typed if k in ("image", "pdf")]
     only_visual = len(visual) == len(typed)
     has_mcp = bool(mcp_ids)
+    is_skill = bool(text_model and str(text_model).strip().startswith("skill:"))
     p_tok = c_tok = 0
     texts: dict[str, str] = {}
 
-    # Fast path: question about images/PDFs only -> the vision model answers directly.
-    if user_q and only_visual and not has_mcp and not history:
+    # Fast path: question or skill about images/PDFs only -> the vision model answers directly.
+    if (user_q or is_skill) and only_visual and not has_mcp and not history:
         with tempfile.TemporaryDirectory() as tmp_dir:
             paths, prep_errors = expand_upload_paths(visual, Path(tmp_dir))
             res = run_direct_vision(paths, user_q, text_model=text_model, user=user, progress_id=progress_id) if paths else None
@@ -157,8 +158,8 @@ def process_attachments(
         raise HTTPException(status_code=422, detail="I couldn't find any readable text or speech in what you attached.")
 
     all_audio = all(k in ("audio", "video") for _, _, k in typed)
-    kind_out = "answer" if user_q else ("transcript" if all_audio else "extraction")
-    if not user_q and not has_mcp:
+    kind_out = "answer" if (user_q or is_skill) else ("transcript" if all_audio else "extraction")
+    if not user_q and not is_skill and not has_mcp:
         combined = "\n\n---\n\n".join(f"## {n}\n\n{t}" if len(texts) > 1 else t for n, t in texts.items())
         return _result(kind_out, combined, text_model, typed, texts, p_tok, c_tok, t0, [], [])
 

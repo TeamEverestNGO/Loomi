@@ -57,22 +57,18 @@ export default function McpPicker({
           ref={menuRef}
           role="dialog"
           aria-label="MCP connectors"
-          className={`fixed z-[9999] w-64 max-h-[min(22rem,70vh)] overflow-y-auto rounded-2xl p-2 animate-scaleIn ${
+          className={`glass-panel fixed z-[9999] w-64 max-h-[min(22rem,70vh)] overflow-y-auto rounded-2xl border border-line/70 p-2 shadow-pop animate-scaleIn ${
             pos.openUp ? 'origin-bottom-right' : 'origin-top-right'
           }`}
           style={{
             right: `${pos.right}px`,
             ...(pos.openUp ? { bottom: `${pos.bottom}px` } : { top: `${pos.top}px` }),
-            background: 'linear-gradient(165deg, rgba(80, 52, 36, 0.96), rgba(52, 33, 22, 0.98))',
-            backdropFilter: 'blur(28px) saturate(1.5)',
-            WebkitBackdropFilter: 'blur(28px) saturate(1.5)',
-            boxShadow: 'inset 0 1px 0 rgba(255, 240, 224, 0.24), inset 0 0 0 1px rgba(222, 178, 138, 0.30), 0 22px 50px -12px rgba(32, 18, 10, 0.6)',
           }}>
-          <p className="px-2.5 pb-1 pt-1 text-[10.5px] font-semibold tracking-wide text-[#dec0a4]/80">
+          <p className="px-2.5 pb-1 pt-1 text-[10.5px] font-semibold tracking-wide text-muted">
             MCP Connectors
           </p>
           {enabledConnectors.length === 0 ? (
-            <p className="px-2.5 py-2 text-xs text-[#faf3eb]/70">
+            <p className="px-2.5 py-2 text-xs text-muted">
               No active connectors yet. Add Zoho MCP or Notion MCP below.
             </p>
           ) : (
@@ -85,23 +81,23 @@ export default function McpPicker({
                   type="button"
                   onClick={() => onToggle?.(c.id)}
                   className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium transition-colors ${focus} ${
-                    selected ? 'bg-white/15 text-white font-semibold' : 'text-[#faf3eb]/90 hover:bg-white/10 hover:text-white'
+                    selected ? 'bg-accent/15 text-ink font-semibold' : 'text-ink/85 hover:bg-sunk/80 hover:text-ink'
                   }`}>
-                  <span className="grid h-4 w-4 flex-none place-items-center text-[#ecc8a2]">
+                  <span className="grid h-4 w-4 flex-none place-items-center text-accent">
                     {selected ? <Check size={13} strokeWidth={2.5} /> : <Plug size={11} />}
                   </span>
                   <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                  {tCount > 0 && <span className="font-mono text-[10px] text-[#dec0a4]/75">{tCount}</span>}
+                  {tCount > 0 && <span className="font-mono text-[10px] text-muted">{tCount}</span>}
                 </button>
               );
             })
           )}
           {onManage && (
-            <div className="mt-1 border-t border-white/10 pt-1">
+            <div className="mt-1 border-t border-line/60 pt-1">
               <button
                 type="button"
                 onClick={() => { setOpen(false); onManage(); }}
-                className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] font-medium text-[#ecc8a2] hover:bg-white/10 ${focus}`}>
+                className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] font-medium text-ink/80 hover:bg-sunk/80 hover:text-ink ${focus}`}>
                 <Settings2 size={12} />
                 <span>Manage MCP connectors…</span>
               </button>

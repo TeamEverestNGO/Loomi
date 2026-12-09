@@ -4,8 +4,8 @@ import {
   Gauge, Inbox, Key, Layers, PanelLeftClose, PanelLeftOpen, RefreshCw, Rows3, Rows4, Search,
   ShieldCheck, Trash2, Users, X,
 } from 'lucide-react';
-import CloudLimitsManager from './admin/CloudLimitsManager';
 import ExtractionPanel from './admin/ExtractionPanel';
+import SchemaStudio from './admin/SchemaStudio';
 import { AUTO_MS, DAYS, Kbd, PAGE_SIZE, TABS, ago, dayKey, duration, focus, ghostBtn, modelBar, n, parseDate } from './admin/adminHelpers';
 import { copyToClipboard } from '../lib/clipboard';
 import Modal, { ModalBody, ModalFooter, isModalOpen } from './ui/Modal';
@@ -53,6 +53,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
   const [live, setLive] = useState(false);
   const [dense, setDense] = useState(() => readFlag(DENSE_KEY, false));
   const [railOpen, setRailOpen] = useState(() => readFlag(RAIL_KEY, true));
+  const [schemaMode, setSchemaMode] = useState(false);
 
   const [tab, setTab] = useState(validInitial);
   const [search, setSearch] = useState('');
@@ -116,6 +117,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
   useEffect(() => { resetView(TABS[initialTab] ? initialTab : 'extractions'); }, [initialTab, resetView]);
 
   const switchTab = useCallback((t) => {
+    setSchemaMode(false);
     resetView(t);
     onTabChange?.(t);
   }, [resetView, onTabChange]);
@@ -442,13 +444,13 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 bg-transparent">
+    <div className="relative flex min-h-0 flex-1 bg-canvas/88 backdrop-blur-xl">
       {refreshing && <div aria-hidden className="absolute inset-x-0 top-0 z-30 h-0.5 animate-pulse bg-accent" />}
 
       {/* ================= left rail ================= */}
       <aside
         aria-label="Database navigation"
-        className={`hidden flex-none flex-col border-r border-white/45 bg-white/25 backdrop-blur-md transition-[width] duration-200 dark:border-white/10 dark:bg-white/[0.03] md:flex ${railOpen ? 'w-72' : 'w-[4.5rem]'}`}>
+        className={`hidden flex-none flex-col border-r border-line/50 bg-surface/80 backdrop-blur-md transition-[width] duration-200 md:flex ${railOpen ? 'w-72' : 'w-[4.5rem]'}`}>
         <div className={`flex flex-none items-center gap-2.5 px-3 pb-3 pt-4 ${railOpen ? '' : 'flex-col'}`}>
           <div className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-accent text-white shadow-md shadow-accent/30"><Database size={19} /></div>
           {railOpen && (
@@ -476,6 +478,11 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
 
         <nav role="tablist" aria-label="Tables" aria-orientation="vertical" onKeyDown={onTabKeyDown} className="flex flex-none flex-col gap-1 px-2.5">
           {Object.entries(TABS).map(([id, t], i) => tabButton(id, t, i, { rail: railOpen }))}
+          <button onClick={() => setSchemaMode(true)} title="Schema view, builder & SQL editor" aria-pressed={schemaMode}
+            className={`group relative flex w-full items-center rounded-xl text-sm font-semibold transition ${focus} ${railOpen ? 'gap-3 px-3 py-2.5' : 'h-11 justify-center'} ${schemaMode ? 'bg-surface text-ink shadow-sm ring-1 ring-accent/30' : 'text-muted hover:bg-sunk/70 hover:text-ink'}`}>
+            <span className={`grid h-7 w-7 flex-none place-items-center rounded-lg ${schemaMode ? 'bg-accent text-white' : 'bg-sunk text-muted group-hover:text-ink'}`}><Database size={14} /></span>
+            {railOpen && <span className="min-w-0 flex-1 truncate text-left">Schema &amp; SQL</span>}
+          </button>
         </nav>
 
         {railOpen ? (
@@ -586,8 +593,10 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
         </div>
       </aside>
 
+      {schemaMode && <SchemaStudio onClose={() => setSchemaMode(false)} notify={notify} />}
+
       {/* ================= main column ================= */}
-      <section className="flex min-w-0 flex-1 flex-col">
+      <section className={`flex min-w-0 flex-1 flex-col ${schemaMode ? 'hidden' : ''}`}>
         {/* slim top bar */}
         <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-white/45 px-4 py-3 dark:border-white/10 sm:px-6">
           <button onClick={onBack} aria-label="Back to home" title="Back to home (Esc)" className={`grid h-9 w-9 flex-none place-items-center rounded-lg border border-line bg-surface text-muted transition hover:border-accent hover:text-ink md:hidden ${focus}`}>
@@ -632,7 +641,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
         </div>
 
         {/* filters */}
-        {(filterOptions.length > 1 || hasFilters) && tab !== 'cloud' && (
+        {(filterOptions.length > 1 || hasFilters) && (
           <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-white/45 px-4 py-2 dark:border-white/10 sm:px-6">
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter rows">
               {filterOptions.length > 1 && [['all', allRows.length], ...filterOptions].map(([key, count]) => {
@@ -679,9 +688,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
                 </div>
               )}
 
-              {tab === 'cloud' && data && <CloudLimitsManager data={data} onRefresh={fetchDatabase} notify={notify} />}
-
-              {tab !== 'cloud' && data && (
+              {data && (
                 <table className="w-full min-w-[900px] text-left text-xs">
                   <thead className="hv-chrome-bar sticky top-0 z-10 border-b border-accent/15 !rounded-none !shadow-none">
                     <tr>
@@ -762,7 +769,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
                 </table>
               )}
 
-              {data && tab !== 'cloud' && hasMore && (
+              {data && hasMore && (
                 <div className="flex flex-col items-center gap-1.5 p-4 pb-20">
                   <div ref={sentinelRef} aria-hidden className="h-px w-full" />
                   <button onClick={() => setVisible((v) => v + PAGE_SIZE)} className={`px-4 py-1.5 text-ink ${ghostBtn}`}>Show {Math.min(PAGE_SIZE, rows.length - visible)} more</button>
@@ -771,7 +778,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
               )}
             </div>
 
-            {tab !== 'cloud' && checked.size > 0 && (
+            {checked.size > 0 && (
               <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
                 <div role="toolbar" aria-label="Bulk actions" className="pointer-events-auto flex animate-fadeIn flex-wrap items-center gap-1.5 rounded-2xl border border-line bg-surface px-2.5 py-2 shadow-xl">
                   <span className="px-2 text-xs font-semibold text-ink" role="status">{checked.size} selected</span>

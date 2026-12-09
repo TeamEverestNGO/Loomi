@@ -5,8 +5,14 @@ from backend.db.core import get_db
 
 
 def get_or_create_user(username: str, email: str, role: str = "user", auth_provider: str = "authentik") -> dict:
+    # Usernames/emails are case-insensitive: "Sujitha@x" and "sujitha@x" are the same person.
+    username = (username or "").strip().lower()
+    email = (email or "").strip().lower()
     with get_db() as conn:
-        row = conn.execute("SELECT * FROM users WHERE username = ? OR email = ?", (username, email)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM users WHERE lower(username) = ? OR lower(email) = ? ORDER BY id LIMIT 1",
+            (username, email),
+        ).fetchone()
         if row:
             if role and row["role"] != role:
                 conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, row["id"]))
@@ -16,12 +22,14 @@ def get_or_create_user(username: str, email: str, role: str = "user", auth_provi
             "INSERT INTO users (username, email, role, auth_provider) VALUES (?, ?, ?, ?)",
             (username, email, role, auth_provider),
         )
-        return dict(conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone())
+        return dict(conn.execute("SELECT * FROM users WHERE lower(username) = ? ORDER BY id LIMIT 1", (username,)).fetchone())
 
 
 def get_user_by_username(username: str) -> Optional[dict]:
     with get_db() as conn:
-        row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM users WHERE lower(username) = lower(?) ORDER BY id LIMIT 1", ((username or "").strip(),)
+        ).fetchone()
         return dict(row) if row else None
 
 

@@ -2,70 +2,79 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ─── theme tokens: Hovira frosted glass + ChatGPT/Claude clarity ─── */
+/* ─── theme tokens: Airy Sky Light + Cosmic Temporal Loom Brown Dark ─── */
 :root {
-  --canvas: 233 222 208;
-  --surface: 252 248 242;
-  --surface-hover: 245 238 229;
-  --sunk: 219 205 189;
-  --line: 192 173 154;
-  --ink: 34 22 15;
-  --muted: 108 86 70;
-  /* Deep espresso brown #503424 */
-  --accent: 80 52 36;
-  --accent-hover: 60 38 26;
-  --accent-ink: 255 250 245;
-  --gradient-start: 80 52 36;
-  --gradient-end: 122 80 54;
+  --canvas: 224 202 178;
+  --surface: 248 238 226;
+  --surface-hover: 240 226 210;
+  --sunk: 232 214 194;
+  --line: 196 170 142;
+  --ink: 42 28 18;
+  --muted: 112 88 68;
+  /* Warm espresso-brown accent matching the golden cloud light theme */
+  --accent: 102 62 34;
+  --accent-hover: 82 48 26;
+  --accent-ink: 255 250 244;
+  --gradient-start: 92 54 28;
+  --gradient-end: 148 92 52;
   --ok: 22 163 106;
   --danger: 210 52 52;
-  --violet: 124 88 232;
+  --violet: 108 92 231;
   --cyan: 14 148 180;
   --marker: 184 122 48;
   --warning: 240 175 40;
 
-  /* glass system: warm espresso & latte frosted glass */
-  --hv-blur: blur(28px) saturate(1.55);
-  --hv-glass: rgba(248, 240, 230, 0.56);
-  --hv-chrome: rgba(251, 245, 237, 0.68);
-  --hv-edge: rgba(120, 82, 58, 0.22);
-  --hv-highlight: rgba(255, 251, 245, 0.88);
-  --hv-sheen: linear-gradient(180deg, rgba(255, 248, 240, 0.34), rgba(255, 255, 255, 0) 42%);
-  --hv-shadow: 0 4px 20px -4px rgba(80, 52, 36, 0.14), 0 24px 48px -24px rgba(80, 52, 36, 0.28);
-  --hv-gradient: linear-gradient(135deg, rgb(var(--accent)), rgb(var(--gradient-end)));
+  /* glass system: translucent warm-sand frosted glass matching the sky backdrop */
+  --hv-blur: blur(28px) saturate(1.35);
+  --hv-glass: rgba(242, 226, 208, 0.48);
+  --hv-chrome: rgba(246, 232, 216, 0.52);
+  --hv-composer: rgba(248, 238, 226, 0.88);
+  --hv-edge: rgba(255, 246, 234, 0.58);
+  --hv-highlight: rgba(255, 248, 240, 0.65);
+  --hv-sheen: linear-gradient(180deg, rgba(255, 248, 238, 0.22), rgba(255, 248, 238, 0) 42%);
+  --hv-shadow: 0 4px 20px -4px rgba(72, 44, 22, 0.12), 0 24px 48px -24px rgba(72, 44, 22, 0.20);
+  --hv-gradient: linear-gradient(135deg, rgb(var(--gradient-start)), rgb(var(--gradient-end)));
   --hv-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --hv-grain-opacity: 0.055;
+  --hv-grain-opacity: 0.04;
+  --hv-scrim: rgba(34, 20, 12, 0.38);
+  /* sidebar glass: light translucent tint + gentle blur so passing asteroids remain visible */
+  --hv-sidebar: rgba(212, 182, 150, 0.18);
+  --hv-sidebar-edge: rgba(255, 244, 230, 0.38);
   color-scheme: light;
 }
 
 .dark {
-  --canvas: 22 15 11;
-  --surface: 38 27 20;
-  --surface-hover: 48 35 26;
-  --sunk: 28 20 15;
-  --line: 78 57 44;
-  --ink: 247 242 236;
-  --muted: 186 164 146;
-  /* lighter latte tone so the brown stays readable on dark glass */
-  --accent: 204 156 114;
-  --accent-hover: 222 178 138;
-  --accent-ink: 34 20 10;
-  --gradient-start: 204 156 114;
-  --gradient-end: 172 120 82;
+  --canvas: 9 9 11;
+  --surface: 20 20 23;
+  --surface-hover: 30 30 35;
+  --sunk: 14 14 17;
+  --line: 52 52 58;
+  --ink: 238 238 242;
+  --muted: 152 152 162;
+  /* Monochrome stone-grey accent matching the asteroid belt background */
+  --accent: 104 104 112;
+  --accent-hover: 126 126 136;
+  --accent-ink: 252 252 254;
+  --gradient-start: 78 78 86;
+  --gradient-end: 118 118 128;
   --ok: 99 204 135;
   --danger: 243 118 110;
   --violet: 168 140 255;
   --cyan: 76 198 228;
-  --marker: 243 195 92;
-  --warning: 245 200 88;
+  --marker: 235 178 92;
+  --warning: 240 185 88;
 
-  --hv-glass: rgba(40, 28, 20, 0.58);
-  --hv-chrome: rgba(32, 22, 16, 0.72);
-  --hv-edge: rgba(204, 156, 114, 0.22);
-  --hv-highlight: rgba(235, 200, 165, 0.16);
-  --hv-sheen: linear-gradient(180deg, rgba(224, 178, 138, 0.09), rgba(255, 255, 255, 0) 40%);
-  --hv-shadow: 0 4px 20px rgba(0, 0, 0, 0.42), 0 24px 56px -26px rgba(18, 10, 5, 0.85);
-  --hv-grain-opacity: 0.07;
+  --hv-glass: rgba(20, 20, 23, 0.66);
+  --hv-chrome: rgba(14, 14, 17, 0.78);
+  --hv-composer: rgba(22, 22, 26, 0.88);
+  --hv-edge: rgba(255, 255, 255, 0.14);
+  --hv-highlight: rgba(255, 255, 255, 0.08);
+  --hv-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 40%);
+  --hv-shadow: 0 4px 24px rgba(0, 0, 0, 0.58), 0 24px 56px -26px rgba(6, 6, 8, 0.92);
+  --hv-grain-opacity: 0.065;
+  --hv-scrim: rgba(6, 6, 8, 0.6);
+  --hv-sidebar: rgba(14, 14, 17, 0.38);
+  --hv-sidebar-edge: rgba(255, 255, 255, 0.12);
   color-scheme: dark;
 }
 
@@ -74,11 +83,15 @@
   .bg-dots { background-size: 22px 22px; }
   html, body, #root { height: 100%; }
 
+  html { -webkit-text-size-adjust: 100%; }
+
   body {
     @apply bg-canvas font-sans text-ink antialiased;
     font-feature-settings: 'cv11', 'ss01';
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
+    /* no grey flash on tap in mobile browsers */
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3 { text-wrap: balance; }
@@ -86,11 +99,11 @@
 
   ::selection { background: rgb(var(--accent) / 0.25); }
 
-  /* one visible keyboard-focus style for everything */
+  /* one visible keyboard-focus style for everything.
+     No border-radius override here: it used to turn pills and circles into 8px boxes on focus. */
   :focus-visible {
     outline: 2px solid rgb(var(--accent));
     outline-offset: 2px;
-    border-radius: 8px;
   }
 
   * { scrollbar-width: thin; scrollbar-color: rgb(var(--line)) transparent; }
@@ -105,7 +118,9 @@
 
   button:not(:disabled), [role='button'], select { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
-  select option, select optgroup { background-color: #503424; color: #fffaf5; }
+
+  /* native dropdown lists follow the active theme (was a hard-coded cold navy) */
+  select option, select optgroup { background-color: rgb(var(--surface)); color: rgb(var(--ink)); }
 }
 
 /* ─── components ──────────────────────────────────────────────────── */
@@ -118,11 +133,11 @@
     z-index: 0;
     pointer-events: none;
     background:
-      radial-gradient(60vw 48vh at 12% 10%, rgb(80 52 36 / 0.34), transparent 62%),
-      radial-gradient(54vw 48vh at 88% 16%, rgb(142 96 66 / 0.28), transparent 62%),
-      radial-gradient(50vw 44vh at 74% 86%, rgb(176 128 88 / 0.26), transparent 62%),
-      radial-gradient(46vw 42vh at 18% 84%, rgb(118 76 50 / 0.22), transparent 64%),
-      linear-gradient(135deg, #ebe0d4 0%, #dfd0bf 50%, #d4c0ab 100%);
+      radial-gradient(60vw 48vh at 12% 8%, rgb(255 255 255 / 0.55), transparent 62%),
+      radial-gradient(54vw 48vh at 88% 14%, rgb(255 255 255 / 0.42), transparent 62%),
+      radial-gradient(50vw 44vh at 74% 90%, rgb(255 255 255 / 0.5), transparent 62%),
+      radial-gradient(46vw 42vh at 14% 88%, rgb(120 168 224 / 0.28), transparent 64%),
+      linear-gradient(180deg, #a9c9ee 0%, #c4dcf4 40%, #e1eefa 100%);
   }
 
   .hv-backdrop::after {
@@ -160,10 +175,19 @@
     box-shadow: inset 0 1px 0 var(--hv-highlight), inset 0 0 0 1px var(--hv-edge), var(--hv-shadow);
   }
 
+  /* sidebar: same glass recipe, tinted by theme tokens so it always matches the backdrop */
+  .hv-sidebar {
+    background: var(--hv-sheen), var(--hv-sidebar);
+    backdrop-filter: blur(5px) saturate(1.15);
+    -webkit-backdrop-filter: blur(5px) saturate(1.15);
+    border-right: 1px solid var(--hv-sidebar-edge);
+    box-shadow: inset -1px 0 0 var(--hv-highlight);
+  }
+
   /* browsers without backdrop-filter get a solid, readable surface */
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    .hv-glass-card, .card-hover, .tool-tag { background: rgb(var(--surface) / 0.92); }
-    .hv-chrome-bar, .glass-panel, .composer-box, .modal-panel, .ai-avatar { background: rgb(var(--surface)); }
+    .hv-glass-card, .card-hover, .btn-glass, .glass-input, .doc table { background: rgb(var(--surface) / 0.94); }
+    .hv-chrome-bar, .glass-panel, .hv-sidebar, .composer-box, .modal-panel, .ai-avatar { background: rgb(var(--surface)); }
   }
 
   /* buttons */
@@ -194,6 +218,7 @@
     box-shadow: inset 0 1px 0 var(--hv-highlight), inset 0 0 0 1px var(--hv-edge);
   }
   .btn-glass:hover:not(:disabled) { box-shadow: inset 0 1px 0 var(--hv-highlight), inset 0 0 0 1px rgb(var(--accent) / 0.4); }
+  .btn-glass:disabled { @apply opacity-50; }
 
   /* text inputs on glass */
   .glass-input {
@@ -201,8 +226,32 @@
     background: var(--hv-glass);
     box-shadow: inset 0 1px 2px rgb(var(--ink) / 0.06), inset 0 0 0 1px rgb(var(--line) / 0.7);
   }
+  .glass-input:hover:not(:disabled) {
+    box-shadow: inset 0 1px 2px rgb(var(--ink) / 0.06), inset 0 0 0 1px rgb(var(--muted) / 0.45);
+  }
   .glass-input:focus {
     box-shadow: inset 0 0 0 1.5px rgb(var(--accent) / 0.7), 0 0 0 4px rgb(var(--accent) / 0.12);
+  }
+  /* invalid state lives in the component library, so pages only set aria-invalid */
+  .glass-input[aria-invalid='true'] {
+    box-shadow: inset 0 0 0 1.5px rgb(var(--danger) / 0.8);
+  }
+  .glass-input[aria-invalid='true']:focus {
+    box-shadow: inset 0 0 0 1.5px rgb(var(--danger)), 0 0 0 4px rgb(var(--danger) / 0.16);
+  }
+  .glass-input:disabled { @apply cursor-not-allowed opacity-60; }
+  /* password-manager autofill keeps the theme instead of turning the field flat white/yellow */
+  .glass-input:-webkit-autofill,
+  .glass-input:-webkit-autofill:hover,
+  .glass-input:-webkit-autofill:focus {
+    -webkit-text-fill-color: rgb(var(--ink));
+    caret-color: rgb(var(--ink));
+    -webkit-box-shadow: 0 0 0 1000px rgb(var(--surface)) inset, inset 0 0 0 1px rgb(var(--line) / 0.7);
+    transition: background-color 9999s ease-out 0s;
+  }
+  /* 16px minimum stops iOS Safari zooming the page when a field is focused */
+  @media (max-width: 640px) {
+    .glass-input { font-size: 16px; }
   }
 
   .tool-tag {
@@ -234,7 +283,7 @@
     background: var(--hv-sheen), var(--hv-glass);
     backdrop-filter: var(--hv-blur);
     -webkit-backdrop-filter: var(--hv-blur);
-    box-shadow: inset 0 1px 0 var(--hv-highlight), inset 0 0 0 1px var(--hv-edge), 0 6px 20px -8px rgba(80, 52, 36, 0.18);
+    box-shadow: inset 0 1px 0 var(--hv-highlight), inset 0 0 0 1px var(--hv-edge), 0 6px 20px -8px rgb(var(--accent) / 0.18);
     transition: transform .25s var(--hv-ease), box-shadow .25s var(--hv-ease);
   }
   .card-hover:hover {
@@ -253,7 +302,7 @@
   /* composer */
   .composer-box {
     @apply relative rounded-[24px] transition-all duration-200;
-    background: var(--hv-sheen), var(--hv-chrome);
+    background: var(--hv-sheen), var(--hv-composer);
     backdrop-filter: var(--hv-blur);
     -webkit-backdrop-filter: var(--hv-blur);
     box-shadow: inset 0 1px 0 var(--hv-highlight), inset 0 0 0 1px var(--hv-edge), var(--hv-shadow);
@@ -360,7 +409,7 @@
   /* modals */
   .modal-backdrop {
     @apply fixed inset-0 z-50 flex justify-center overflow-y-auto;
-    background: rgba(10, 12, 22, 0.5);
+    background: var(--hv-scrim);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
   }
@@ -381,7 +430,15 @@
 @keyframes modal-in { from { opacity: 0; transform: scale(.97) translateY(6px); } to { opacity: 1; transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
   .skeleton, .ai-orb, .ai-orb::after, .ai-shimmer-text { animation: none !important; }
   .card-hover:hover, .send-btn:hover { transform: none; }
+}
+
+/* Windows high-contrast mode: glass shadows disappear, so give surfaces real borders */
+@media (forced-colors: active) {
+  .hv-glass-card, .hv-chrome-bar, .glass-panel, .glass-input, .btn-glass, .composer-box, .modal-panel, .card-hover {
+    border: 1px solid CanvasText;
+  }
+  .btn-primary, .send-btn { border: 1px solid ButtonText; }
 }

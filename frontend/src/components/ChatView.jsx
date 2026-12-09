@@ -457,7 +457,7 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
   const runRetry = conversation.retryable && onRetry ? onRetry : null;
 
   return (
-    <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 bg-canvas">
+    <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 bg-canvas/25 backdrop-blur-md">
       <style>{KEYFRAMES + RESPONSE_CSS}</style>
       {lightboxSrc && <Lightbox src={lightboxSrc} alt={conversation.filename} onClose={() => setLightboxSrc('')} />}
 
@@ -495,7 +495,7 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
                 ) : (
                   <>
                     {conversation.audioUrl && <AttachmentChip name={conversation.filename} url={conversation.audioUrl} />}
-                    {isExtractionConv && !conversation.audioUrl && !images.length && <AttachmentChip name={conversation.filename} />}
+                    {!conversation.isTextChat && !conversation.audioUrl && !images.length && conversation.filename && <AttachmentChip name={conversation.filename} />}
                   </>
                 )}
                 {conversation.prompt && <UserBubble>{conversation.prompt}</UserBubble>}

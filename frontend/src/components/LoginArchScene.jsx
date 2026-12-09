@@ -258,7 +258,7 @@ const CSS = `
 .lg-skip kbd{font:600 10px 'IBM Plex Mono',monospace;padding:1px 5px;border-radius:4px;border:1px solid rgb(var(--line));background:rgb(var(--sunk))}
 `;
 
-const BRAND = 'Chandra OCR'.split('');
+const BRAND = 'Loomi'.split('');
 
 /**
  * @param {boolean} instant  Skip the intro and start in the finished state (used after the first visit)
@@ -543,7 +543,7 @@ export default function LoginArchScene({ instant = false, onReady }) {
       <canvas ref={canvasRef} className="lg-canvas" aria-hidden="true" />
 
       <div className="lg-ui">
-        <div ref={markRef} className="lg-mark" role="img" aria-label="Chandra OCR">
+        <div ref={markRef} className="lg-mark" role="img" aria-label="Loomi">
           <Mark />
           <span className="lg-word" aria-hidden="true">
             {BRAND.map((ch, i) => (

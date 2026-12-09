@@ -1,12 +1,38 @@
 """Admin database explorer endpoints (/api/admin/*)."""
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
 import db
 from backend.deps import require_admin
 from backend.schemas import CloudModelRequest, UserCloudLimitRequest
+from backend.services import schema_admin
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 _ALLOWED_TABLES = {"extractions", "keys", "api_keys", "users"}
+
+
+class SqlRequest(BaseModel):
+    sql: str
+
+
+@router.get("/schema")
+def get_schema(user_and_key=Depends(require_admin)):
+    """Every table and view with columns, indexes, foreign keys and row counts."""
+    return schema_admin.describe_schema()
+
+
+@router.post("/sql")
+def run_admin_sql(req: SqlRequest, user_and_key=Depends(require_admin)):
+    """Run one SQL statement (admin only). Writes take an automatic backup first."""
+    user, _ = user_and_key
+    try:
+        res = schema_admin.run_sql(req.sql or "")
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except Exception as err:  # sqlite errors: show the message to the admin
+        raise HTTPException(status_code=400, detail=f"SQL error: {err}")
+    print(f"[admin-sql] user={user.get('username')} kind={res['kind']} backup={res.get('backup')} sql={req.sql.strip()[:200]!r}", flush=True)
+    return res
 
 
 @router.get("/database")

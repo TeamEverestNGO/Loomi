@@ -87,7 +87,7 @@ function ModelPicker({ textModel, onTextModel, localList, cloudList }) {
     if (!items.length) return null;
     return (
       <div className="py-1 first:pt-0 last:pb-0">
-        <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold tracking-wide text-[#dec0a4]/80">
+        <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold tracking-wide text-muted">
           {title}
         </p>
         {items.map((item) => {
@@ -105,12 +105,12 @@ function ModelPicker({ textModel, onTextModel, localList, cloudList }) {
               onClick={() => !disabled && choose(val)}
               className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium transition-colors ${focus} ${
                 disabled
-                  ? 'cursor-not-allowed text-[#f5ebe0]/35'
+                  ? 'cursor-not-allowed text-muted/40'
                   : selected
-                    ? 'bg-white/15 text-white font-semibold'
-                    : 'text-[#faf3eb]/90 hover:bg-white/10 hover:text-white'
+                    ? 'bg-accent/15 text-ink font-semibold'
+                    : 'text-ink/85 hover:bg-sunk/80 hover:text-ink'
               }`}>
-              <span className="grid h-4 w-4 flex-none place-items-center text-[#ecc8a2]">
+              <span className="grid h-4 w-4 flex-none place-items-center text-accent">
                 {selected ? <Check size={13} strokeWidth={2.5} /> : kind === 'cloud' ? <Cloud size={11} /> : null}
               </span>
               <span className="min-w-0 flex-1 truncate">
@@ -129,16 +129,12 @@ function ModelPicker({ textModel, onTextModel, localList, cloudList }) {
           ref={menuRef}
           role="listbox"
           aria-label="Choose model"
-          className={`fixed z-[9999] w-64 max-h-[min(24rem,70vh)] overflow-y-auto rounded-2xl p-2 animate-scaleIn ${
+          className={`glass-panel fixed z-[9999] w-64 max-h-[min(24rem,70vh)] overflow-y-auto rounded-2xl border border-line/70 p-2 shadow-pop animate-scaleIn ${
             pos.openUp ? 'origin-bottom-right' : 'origin-top-right'
           }`}
           style={{
             right: `${pos.right}px`,
             ...(pos.openUp ? { bottom: `${pos.bottom}px` } : { top: `${pos.top}px` }),
-            background: 'linear-gradient(165deg, rgba(80, 52, 36, 0.96), rgba(52, 33, 22, 0.98))',
-            backdropFilter: 'blur(28px) saturate(1.5)',
-            WebkitBackdropFilter: 'blur(28px) saturate(1.5)',
-            boxShadow: 'inset 0 1px 0 rgba(255, 240, 224, 0.24), inset 0 0 0 1px rgba(222, 178, 138, 0.30), 0 22px 50px -12px rgba(32, 18, 10, 0.6)',
           }}>
           {renderGroup('Local Ollama', localList, 'local')}
           {renderGroup('Cloud models', cloudList, 'cloud')}

@@ -10,6 +10,8 @@ import {
 } from './sidebar/sidebarHelpers';
 import { Logo, MenuItem, NavRow, RowMenu, SectionLabel, Skeleton } from './sidebar/SidebarMenus';
 import SettingsModal from './sidebar/SettingsModal';
+import SunMoonThemeToggle, { applyDocumentTheme } from './SunMoonThemeToggle';
+import AstronautLoader from './AstronautLoader';
 import { isModalOpen } from './ui/Modal';
 
 const HISTORY_LIMIT = 30;
@@ -381,18 +383,28 @@ export default function Sidebar({
   };
 
   const renderPanel = (expanded) => (
-    <div className="flex h-full flex-col bg-sunk/45">
+    <div className="flex h-full flex-col bg-transparent">
       {/* ---------- header ---------- */}
       <div className={`flex h-12 flex-none items-center ${expanded ? 'justify-between pl-3 pr-2' : 'justify-center'}`}>
         {expanded ? (
           <>
             <button onClick={afterMobile(onHome)} aria-label="Go to home" className={`flex min-w-0 items-center gap-2 rounded-lg py-1 pr-2 ${focus}`}>
               <Logo />
-              <span className="truncate font-display text-[15px] font-semibold tracking-tight text-ink">Chandra AI</span>
+              <span className="truncate font-display text-[15px] font-semibold tracking-tight text-ink">Loomi</span>
             </button>
-            <button onClick={onToggle} aria-label={desktop ? 'Collapse sidebar' : 'Close sidebar'} title="Collapse sidebar (B)" className={iconBtn}>
-              {desktop ? <PanelLeft size={16} /> : <X size={16} />}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <SunMoonThemeToggle
+                theme={dark ? 'dark' : 'light'}
+                onThemeChange={(next) => {
+                  if ((next === 'dark') !== !!dark) onToggleTheme?.();
+                }}
+                size={30}
+                title={dark ? 'Switch to light theme' : 'Switch to dark theme'}
+              />
+              <button onClick={onToggle} aria-label={desktop ? 'Collapse sidebar' : 'Close sidebar'} title="Collapse sidebar (B)" className={iconBtn}>
+                {desktop ? <PanelLeft size={16} /> : <X size={16} />}
+              </button>
+            </div>
           </>
         ) : (
           <button onClick={onToggle} aria-label="Expand sidebar" data-tip="Expand sidebar (B)" className={`sb-tip relative ${iconBtn}`}>
@@ -567,10 +579,9 @@ export default function Sidebar({
               );
             })()}
 
-            {history === null ? (
-              <div className="space-y-1.5 px-1 pt-3" role="status" aria-label="Loading history">
-                <Skeleton className="h-3 w-16" />
-                <Skeleton className="h-7" /><Skeleton className="h-7 w-5/6" /><Skeleton className="h-7 w-4/6" />
+            {history === null || refreshing ? (
+              <div className="flex items-center justify-center px-2 py-6" aria-label="Loading history">
+                <AstronautLoader size="sm" sublabel={refreshing ? 'Refreshing history…' : 'Loading chats…'} className="animate-fadeIn" />
               </div>
             ) : failed && mine.length === 0 ? (
               <div role="alert" className="mx-1 mt-2 rounded-xl border border-danger/25 bg-danger/5 p-3">
@@ -666,9 +677,6 @@ export default function Sidebar({
               </div>
               <div className="border-t border-line/60 pt-1">
                 <MenuItem icon={Settings} label="Settings" onClick={closeMenu(() => setSettingsOpen(true))} />
-                {onOpenFairTest && <MenuItem icon={BookOpen} label="Fair test guide" onClick={closeMenu(afterMobile(onOpenFairTest))} />}
-                {onOpenShortcuts && <MenuItem icon={HelpCircle} label="Keyboard shortcuts" hint="?" onClick={closeMenu(onOpenShortcuts)} />}
-                <MenuItem icon={dark ? Sun : Moon} label={dark ? 'Light theme' : 'Dark theme'} onClick={closeMenu(onToggleTheme)} />
                 <MenuItem icon={RefreshCw} label="Refresh history" onClick={closeMenu(load)} />
               </div>
               <div className="mt-1 border-t border-line/60 pt-1">
@@ -715,7 +723,7 @@ export default function Sidebar({
 
   if (desktop) {
     return (
-      <aside aria-label="Sidebar" className={`relative z-20 h-full flex-none border-r border-line/60 bg-canvas transition-[width] duration-200 motion-reduce:transition-none ${open ? 'w-72' : 'w-[52px]'}`}>
+      <aside aria-label="Sidebar" className={`hv-sidebar relative z-20 h-full flex-none transition-[width] duration-200 motion-reduce:transition-none ${open ? 'w-72' : 'w-[52px]'}`}>
         {menus}
         {renderPanel(open)}
       </aside>
@@ -726,13 +734,13 @@ export default function Sidebar({
     <>
       {menus}
       {!open && (
-        <button onClick={onToggle} aria-label="Open sidebar" className={`${iconBtn} fixed left-3 top-3 z-30 border border-line/70 bg-surface shadow-sm`}>
+        <button onClick={onToggle} aria-label="Open sidebar" className={`${iconBtn} fixed left-3 top-3 z-30 border border-white/50 bg-surface/75 shadow-sm backdrop-blur-xl dark:border-white/15`}>
           <PanelLeft size={16} />
         </button>
       )}
       {open && (
         <div className="fixed inset-0 z-40 flex">
-          <aside role="dialog" aria-modal="true" aria-label="Sidebar" className="h-full w-72 max-w-[85vw] border-r border-line/70 bg-canvas shadow-2xl animate-fadeIn">
+          <aside role="dialog" aria-modal="true" aria-label="Sidebar" className="hv-sidebar h-full w-72 max-w-[85vw] shadow-2xl animate-fadeIn">
             {renderPanel(true)}
           </aside>
           <button aria-label="Close sidebar" onClick={onToggle} className="flex-1 bg-black/30 backdrop-blur-[2px]" />
