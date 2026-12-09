@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, BookOpen, Check, ChevronRight, ChevronUp, CircleDot, Clock, HelpCircle, Loader2, LogOut,
+  AlertTriangle, BookOpen, Check, ChevronRight, ChevronUp, CircleDot, ClipboardList, Clock, HelpCircle, Loader2, LogOut,
   MessageSquare, Moon, MoreHorizontal, PanelLeft, Plug, Plus, RefreshCw, RotateCw, Search, Settings, ShieldCheck,
   SlidersHorizontal, Sparkles, Star, Sun, Trash2, X,
 } from 'lucide-react';
@@ -12,6 +12,7 @@ import { Logo, MenuItem, NavRow, RowMenu, SectionLabel, Skeleton } from './sideb
 import SettingsModal from './sidebar/SettingsModal';
 import SunMoonThemeToggle, { applyDocumentTheme } from './SunMoonThemeToggle';
 import AstronautLoader from './AstronautLoader';
+import HangingKeychain3D from './HangingKeychain3D';
 import { isModalOpen } from './ui/Modal';
 
 const HISTORY_LIMIT = 30;
@@ -50,8 +51,8 @@ function Kbd({ children }) {
 export default function Sidebar({
   models, user, jobs = [], activeJobId = null, onSelectJob, onRemove, onRetry, onClearAll, onClearDone,
   selectedExtractionId = null, onSelectExtraction, refreshKey = 0, open = true, onToggle, onHome,
-  onOpenApiKeys, onOpenDatabase, onOpenSkills, onOpenDots, onOpenMcp,
-  isDatabaseActive = false, isApiKeysActive = false, isSkillsActive = false, isDotsActive = false, isMcpActive = false,
+  onOpenApiKeys, onOpenDatabase, onOpenSkills, onOpenDots, onOpenMcp, onOpenHomeVisits,
+  isDatabaseActive = false, isApiKeysActive = false, isSkillsActive = false, isDotsActive = false, isMcpActive = false, isHomeVisitsActive = false,
   onOpenFairTest, onOpenShortcuts, onLogout, dark, onToggleTheme,
 }) {
   const [history, setHistory] = useState(null);
@@ -498,6 +499,7 @@ export default function Sidebar({
                 </div>
               </div>
             </div>
+            <NavRow icon={ClipboardList} label="Zoho Extractions" iconTone="text-ok" expanded active={isHomeVisitsActive} onClick={afterMobile(onOpenHomeVisits)} />
           </>
         ) : (
           /* Collapsed rail: keep icons only, no nesting */
@@ -505,6 +507,7 @@ export default function Sidebar({
             <NavRow icon={Sparkles} label="Skilled models" iconTone="text-violet" expanded={false} active={isSkillsActive} onClick={afterMobile(onOpenSkills)} />
             <NavRow icon={Plug} label="MCP connectors" iconTone="text-accent" expanded={false} active={isMcpActive} onClick={afterMobile(onOpenMcp)} />
             <NavRow icon={CircleDot} label="AI Dots" iconTone="text-accent" expanded={false} active={isDotsActive} onClick={afterMobile(onOpenDots)} />
+            <NavRow icon={ClipboardList} label="Zoho Extractions" iconTone="text-ok" expanded={false} active={isHomeVisitsActive} onClick={afterMobile(onOpenHomeVisits)} />
           </>
         )}
       </div>
@@ -593,11 +596,9 @@ export default function Sidebar({
               </div>
             ) : mine.length === 0 ? (
               jobRows.length === 0 && (
-                <div className="mx-1 mt-4 flex flex-col items-center rounded-xl border border-dashed border-line/70 px-4 py-6 text-center">
-                  <span className="grid h-9 w-9 place-items-center rounded-full bg-ink/[0.05] text-muted">
-                    <MessageSquare size={16} />
-                  </span>
-                  <p className="mt-2.5 text-[13px] font-medium text-ink">No chats yet</p>
+                <div className="mx-1 mt-3 flex flex-col items-center rounded-xl border border-dashed border-line/70 px-3 pb-5 pt-1 text-center">
+                  <HangingKeychain3D letter="L" cameraZ={5.6} className="h-36 w-full" />
+                  <p className="mt-1 text-[13px] font-medium text-ink">No chats yet</p>
                   <p className="mt-0.5 text-xs leading-relaxed text-muted">Start a new chat or drop in a file. Your extractions and transcripts will appear here.</p>
                   <button onClick={afterMobile(onHome)} className={`mt-3 inline-flex items-center gap-1 rounded-lg bg-accent/12 px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent/20 ${focus}`}>
                     <Plus size={12} strokeWidth={2.6} /> New chat

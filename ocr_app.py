@@ -2,16 +2,30 @@
 Chandra OCR 2 Server Entrypoint:
 - Wires FastAPI middleware, modular routers, static React UI, and SPA fallback.
 """
+import traceback
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import db
 from backend.config import HOST, PORT, STATIC_DIR, load_models
-from backend.routers import admin, audio, auth, dots, extractions, keys, mcp, ocr, skills, v1
+from backend.routers import admin, audio, auth, dots, extractions, keys, mcp, ocr, pipelines, skills, v1
 
 app = FastAPI(title="Chandra OCR 2 Intelligence Platform")
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    db.log_error(
+        "unhandled",
+        str(exc),
+        endpoint=str(request.url.path),
+        status_code=500,
+        details=traceback.format_exc(),
+    )
+    return JSONResponse({"detail": "Internal Server Error"}, status_code=500)
 
 app.add_middleware(
     CORSMiddleware,
@@ -31,6 +45,7 @@ app.include_router(mcp.router)
 app.include_router(audio.router)
 app.include_router(v1.router)
 app.include_router(ocr.router)
+app.include_router(pipelines.router)
 
 if (STATIC_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")

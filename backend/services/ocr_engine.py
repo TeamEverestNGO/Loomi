@@ -197,6 +197,15 @@ def execute_ocr_multi_upload(
                         return fname, txt, p_tok, c_tok, None
                     except Exception as err:
                         print(f"[ocr:{m['id']}] File '{fname}' failed: {err}", flush=True)
+                        db.log_error(
+                            "ocr:file",
+                            str(err),
+                            user_id=user.get("id") if user else None,
+                            endpoint="/api/ocr/multi",
+                            filename=str(fname),
+                            model=str(m["id"]),
+                            status_code=500,
+                        )
                         emit_progress(progress_id, f"Skipped unreadable file: {fname}.")
                         return fname, "", 0, 0, str(err)
 

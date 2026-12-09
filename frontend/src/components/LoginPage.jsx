@@ -106,8 +106,43 @@ const css = `
 @keyframes lc-fade{from{opacity:0}to{opacity:1}}
 .lc-content h2,.lc-content label,.lc-content p{text-shadow:0 1px 8px rgba(3,3,8,.7)}
 
-/* tear line */
-.lc-tear{border-top:2px dashed rgba(244,239,230,.38);margin:18px 0}
+/* loom thread divider */
+.lc-loom-line{
+  position:relative;
+  height:1.5px;
+  margin:18px 0;
+  background:linear-gradient(90deg,transparent,rgba(244,239,230,.4) 14%,rgba(242,201,125,.8) 50%,rgba(244,239,230,.4) 86%,transparent);
+  overflow:visible;
+}
+.lc-loom-line::before,.lc-loom-line::after{
+  content:"";
+  position:absolute;
+  top:50%;
+  border-radius:50%;
+  transform:translateY(-50%);
+}
+.lc-loom-line::before{
+  left:10%;
+  width:5px;
+  height:5px;
+  background:#f4efe6;
+  box-shadow:0 0 8px rgba(244,239,230,.7);
+}
+.lc-loom-line::after{
+  left:10%;
+  width:7px;
+  height:7px;
+  background:#f2c97d;
+  box-shadow:0 0 12px 1px rgba(242,201,125,.85);
+  animation:lc-thread 3.2s cubic-bezier(.45,.05,.55,.95) infinite;
+}
+@keyframes lc-thread{
+  0%{left:10%;opacity:0;transform:translate(-50%,-50%) scale(.6)}
+  15%{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  85%{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  100%{left:90%;opacity:0;transform:translate(-50%,-50%) scale(.6)}
+}
+@media (prefers-reduced-motion:reduce){.lc-loom-line::after{animation:none;left:50%;transform:translate(-50%,-50%)}}
 
 /* verified stamp */
 .lc-stamp{width:46px;height:46px;display:grid;place-items:center;border-radius:50%;border:2px dashed #f2c97d;color:#f2c97d;background:rgba(232,184,106,.12);box-shadow:0 0 18px -4px rgba(242,201,125,.6)}
@@ -377,7 +412,7 @@ export default function LoginPage({ onLoginSuccess, recoveryUrl }) {
                   </div>
                 </div>
 
-                <div className="lc-tear" aria-hidden="true" />
+                <div className="lc-loom-line" aria-hidden="true" />
 
                 {error && (
                   <div role="alert" className="lc-alert mb-4 flex items-start gap-2.5 rounded-lg px-3.5 py-3 text-sm">
@@ -458,7 +493,7 @@ export default function LoginPage({ onLoginSuccess, recoveryUrl }) {
                   </button>
                 </form>
 
-                <div className="lc-tear" aria-hidden="true" />
+                <div className="lc-loom-line" aria-hidden="true" />
               </div>
             </div>
           </div>

@@ -18,16 +18,16 @@ def get_current_user(
 ) -> Tuple[Optional[dict], Optional[dict]]:
     """
     Resolve (user_dict, api_key_dict) from:
-    1. Authorization: Bearer sk-chandra-... or X-API-Key
+    1. Authorization: Bearer sk-loomi-... (or sk-chandra-...) or X-API-Key
     2. Authentik Reverse Proxy Headers
     3. Browser Session Cookie (chandra_session)
     """
     api_key_str = None
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
-        if token.startswith("sk-chandra-"):
+        if token.startswith(("sk-loomi-", "sk-chandra-")):
             api_key_str = token
-    elif x_api_key and x_api_key.startswith("sk-chandra-"):
+    elif x_api_key and x_api_key.startswith(("sk-loomi-", "sk-chandra-")):
         api_key_str = x_api_key
 
     if api_key_str:

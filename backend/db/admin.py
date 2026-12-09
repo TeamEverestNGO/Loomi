@@ -8,6 +8,7 @@ _ADMIN_TABLES = {
     "keys": "api_keys",
     "api_keys": "api_keys",
     "users": "users",
+    "error_logs": "error_logs",
 }
 
 
@@ -16,11 +17,13 @@ def get_db_summary() -> dict:
         u_count = conn.execute("SELECT count(*) FROM users").fetchone()[0]
         k_count = conn.execute("SELECT count(*) FROM api_keys WHERE is_active = 1").fetchone()[0]
         e_count, total_tokens = conn.execute("SELECT count(*), coalesce(sum(total_tokens), 0) FROM extractions").fetchone()
+        err_count = conn.execute("SELECT count(*) FROM error_logs").fetchone()[0]
         return {
             "users_count": u_count,
             "api_keys_count": k_count,
             "extractions_count": e_count,
             "total_tokens": total_tokens,
+            "error_logs_count": err_count,
         }
 
 

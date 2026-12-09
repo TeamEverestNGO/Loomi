@@ -12,9 +12,9 @@ def hash_key(raw_key: str) -> str:
 
 def create_api_key(user_id: int, name: str) -> Tuple[str, dict]:
     raw_token = secrets.token_urlsafe(32)
-    raw_key = f"sk-chandra-{raw_token}"
+    raw_key = f"sk-loomi-{raw_token}"
     h = hash_key(raw_key)
-    prefix = f"sk-chandra-...{raw_token[-6:]}"
+    prefix = f"sk-loomi-...{raw_token[-6:]}"
 
     with get_db() as conn:
         conn.execute(
@@ -26,7 +26,7 @@ def create_api_key(user_id: int, name: str) -> Tuple[str, dict]:
 
 
 def verify_api_key(raw_key: str) -> Optional[Tuple[dict, dict]]:
-    if not raw_key or not raw_key.startswith("sk-chandra-"):
+    if not raw_key or not raw_key.startswith(("sk-loomi-", "sk-chandra-")):
         return None
     h = hash_key(raw_key)
     with get_db() as conn:

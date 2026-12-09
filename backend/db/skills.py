@@ -41,6 +41,18 @@ def get_skilled_model(skill_id: int) -> Optional[dict]:
         return _hydrate_skill(dict(row) if row else None)
 
 
+def get_skilled_model_by_name(name: str) -> Optional[dict]:
+    clean = (name or "").strip().lower()
+    if not clean:
+        return None
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM skilled_models WHERE lower(name) = ? ORDER BY id DESC LIMIT 1",
+            (clean,),
+        ).fetchone()
+        return _hydrate_skill(dict(row) if row else None)
+
+
 def create_skilled_model(
     user_id: int,
     name: str,

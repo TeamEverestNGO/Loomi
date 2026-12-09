@@ -16,6 +16,8 @@ import SkillsModal from './components/SkillsModal';
 import McpConnectorsModal from './components/McpConnectorsModal';
 import DotsWorkspace from './components/DotsWorkspace';
 import AdminDatabasePage from './components/AdminDatabaseModal';
+import ZohoExtractionsPage from './components/zoho/ZohoExtractionsPage';
+import NotFoundPage from './components/NotFoundPage';
 import TemporalLoom from './components/TemporalLoom';
 import AsteroidBeltBackground from './components/AsteroidBeltBackground';
 import AstronautLoader from './components/AstronautLoader';
@@ -62,12 +64,19 @@ export default function App() {
   const routeDotSpaceId = dotsMatch && dotsMatch[1] ? Number(dotsMatch[1]) : null;
   const isDatabaseRoute = path === '/database' || path.startsWith('/database/') || path === '/admin/database';
   const dbTab = path.startsWith('/database/') ? path.split('/')[2] || 'extractions' : 'extractions';
+  const isZohoRoute = path === '/zoho-extractions' || path.startsWith('/zoho-extractions/');
+  const homeVisitsOpen = isZohoRoute || path === '/home-visits' || path.startsWith('/home-visits/') || path === '/fee-requests' || path === '/automations';
+  const zohoPipeline = path.startsWith('/zoho-extractions/')
+    ? (path.split('/')[2] || 'home-visit')
+    : (path === '/fee-requests' ? 'fee-request' : 'home-visit');
   const apiKeysOpen = path === '/api-keys';
   const skillsOpen = path === '/skills';
   const mcpOpen = path === '/mcp';
   const fairTestOpen = path === '/fair-test';
+  const isKnownRoute = path === '/' || path === '/login' || !!chatMatch || dotsOpen || isDatabaseRoute || homeVisitsOpen || apiKeysOpen || skillsOpen || mcpOpen || fairTestOpen;
+  const isNotFound = !isKnownRoute;
   const isModalRoute = apiKeysOpen || skillsOpen || mcpOpen || fairTestOpen;
-  const isOverlayRoute = isModalRoute || isDatabaseRoute;
+  const isOverlayRoute = isModalRoute || isDatabaseRoute || homeVisitsOpen;
   const isAdmin = currentUser?.role === 'admin';
   const adminDbOpen = isDatabaseRoute && isAdmin;
 
@@ -535,7 +544,7 @@ export default function App() {
         Skip to content
       </a>
 
-      {!adminDbOpen && (
+      {!adminDbOpen && !isNotFound && !homeVisitsOpen && (
         <Sidebar
           models={q.models}
           user={currentUser}
@@ -562,7 +571,9 @@ export default function App() {
           onOpenSkills={() => (skillsOpen ? closeOverlay() : navigate('/skills'))}
           onOpenMcp={() => (mcpOpen ? closeOverlay() : navigate('/mcp'))}
           onOpenDatabase={() => (adminDbOpen ? closeOverlay() : navigate('/database/extractions'))}
+          onOpenHomeVisits={() => (homeVisitsOpen ? closeOverlay() : navigate('/zoho-extractions/home-visit'))}
           isDatabaseActive={adminDbOpen}
+          isHomeVisitsActive={homeVisitsOpen}
           isApiKeysActive={apiKeysOpen}
           isDotsActive={dotsOpen}
           isSkillsActive={skillsOpen}
@@ -575,7 +586,7 @@ export default function App() {
         />
       )}
 
-      <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 flex-col ${adminDbOpen ? '' : 'pt-12 lg:pt-0'}`}>
+      <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 flex-col ${adminDbOpen || isNotFound || homeVisitsOpen ? '' : 'pt-12 lg:pt-0'}`}>
         {!online && (
           <div role="alert" className="flex flex-none items-center justify-center gap-2 bg-marker px-4 py-1.5 text-xs font-semibold text-canvas">
             <WifiOff size={13} />
@@ -584,7 +595,7 @@ export default function App() {
         )}
 
         {/* Queue progress: a thin line at the top, only while work is running */}
-        <div className="relative h-[3px] flex-none overflow-hidden bg-transparent" aria-hidden={!progress.busy}>
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-[3px] overflow-hidden bg-transparent" aria-hidden={!progress.busy}>
           {progress.busy && (
             <div
               role="progressbar"
@@ -618,6 +629,13 @@ export default function App() {
               onBack={closeOverlay}
               notify={notify}
             />
+          ) : homeVisitsOpen ? (
+            <ZohoExtractionsPage
+              initialPipeline={zohoPipeline}
+              onPipelineChange={(p) => navigate(`/zoho-extractions/${p}`, { replace: true })}
+              onBack={closeOverlay}
+              notify={notify}
+            />
           ) : dotsOpen ? (
             <DotsWorkspace
               user={currentUser}
@@ -633,6 +651,8 @@ export default function App() {
               initialSpaceId={routeDotSpaceId}
               onSelectSpaceRoute={(sid) => navigate(sid ? `/dots/${sid}` : '/dots', { replace: true })}
             />
+          ) : isNotFound ? (
+            <NotFoundPage onHome={goNewChat} />
           ) : current ? (
             <ChatView
               key={current.id}

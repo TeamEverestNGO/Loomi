@@ -76,6 +76,7 @@ from backend.db.dots import (
     update_dot_space,
     update_dot_space_message,
 )
+from backend.db.logs import get_admin_error_logs, log_error
 
 init_db()
 
@@ -107,6 +108,8 @@ __all__ = [
     "get_chat_messages",
     "get_user_stats",
     "get_admin_extractions",
+    "get_admin_error_logs",
+    "log_error",
     "list_cloud_models",
     "get_cloud_model",
     "upsert_cloud_model",

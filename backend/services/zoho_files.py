@@ -171,6 +171,8 @@ def enrich_with_attachments(text: str) -> str:
                 body = body[:MAX_TEXT_PER_FILE] + "\n...[truncated]"
             blocks.append(f"[Attachment downloaded and extracted: {name}]\n{body or '(no text found)'}")
         except Exception as e:
+            from backend.db.logs import log_error
+            log_error("zoho_mcp", str(e), filename=name, model="chandra", status_code=500)
             blocks.append(f"[Attachment {name} could not be downloaded: {e}]")
     # Put extracted attachment text first so truncation never drops it behind large JSON records.
     return "\n\n".join(blocks) + "\n\n" + text

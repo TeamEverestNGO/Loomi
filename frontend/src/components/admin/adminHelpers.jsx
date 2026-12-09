@@ -1,4 +1,4 @@
-import { Key, Layers, ShieldCheck, Users } from 'lucide-react';
+import { AlertTriangle, Key, Layers, ShieldCheck, Users } from 'lucide-react';
 
 export const PAGE_SIZE = 50;
 export const DAYS = 14;
@@ -189,6 +189,25 @@ export const TABS = {
       { key: '_extractions', label: 'Extractions', align: 'right', render: (r) => <span className="tabular-nums text-ink">{n(r._extractions)}</span> },
       { key: '_tokens', label: 'Tokens used', align: 'right', render: (r) => <span className="font-bold tabular-nums text-ink">{compact(r._tokens)}</span> },
       dateCol('created_at', 'Joined'),
+    ],
+  },
+  error_logs: {
+    label: 'Errors & Logs', icon: AlertTriangle, dataKey: 'error_logs', hotkey: '4',
+    searchIn: ['username', 'source', 'endpoint', 'filename', 'model', 'error_message', 'details'],
+    filterOf: (r) => r.source || 'backend',
+    defaultSort: { key: 'id', dir: 'desc' },
+    empty: 'No failed processes or errors recorded.',
+    csv: [['ID', 'id'], ['User', 'username'], ['Level', 'level'], ['Source', 'source'], ['Endpoint', 'endpoint'],
+      ['File', 'filename'], ['Model', 'model'], ['Status', 'status_code'], ['Error', 'error_message'], ['Details', 'details'], ['Created At', 'created_at']],
+    columns: [
+      idCol,
+      { key: 'username', label: 'User', render: (r, ctx) => (r.username ? userCell(r, ctx) : <span className="text-muted">system</span>) },
+      { key: 'source', label: 'Source', render: (r) => <Badge tone="danger">{r.source || 'error'}</Badge> },
+      { key: 'status_code', label: 'Status', render: (r) => <span className="font-mono font-semibold text-danger">{r.status_code || 500}</span> },
+      { key: 'filename', label: 'File', render: (r, ctx) => <span className="block max-w-[180px] truncate font-sans text-ink" title={r.filename}><Hl text={r.filename || '—'} q={ctx.q} /></span> },
+      { key: 'model', label: 'Model', render: (r) => <span className="text-muted">{r.model || '—'}</span> },
+      { key: 'error_message', label: 'Error', render: (r, ctx) => <span className="block max-w-[320px] truncate font-sans text-danger" title={`${r.error_message || ''}\n${r.details || ''}`}><Hl text={r.error_message} q={ctx.q} /></span> },
+      dateCol('created_at', 'When'),
     ],
   },
 };

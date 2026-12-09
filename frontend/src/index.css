@@ -81,7 +81,7 @@
 /* ─── base ────────────────────────────────────────────────────────── */
 @layer base {
   .bg-dots { background-size: 22px 22px; }
-  html, body, #root { height: 100%; }
+  html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
 
   html { -webkit-text-size-adjust: 100%; }
 

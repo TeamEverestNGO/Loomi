@@ -160,6 +160,122 @@ def init_db() -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS idx_dot_space_msgs_space ON dot_space_messages(space_id);
+
+        CREATE TABLE IF NOT EXISTS error_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            level TEXT DEFAULT 'error',
+            source TEXT NOT NULL,
+            endpoint TEXT DEFAULT '',
+            filename TEXT DEFAULT '',
+            model TEXT DEFAULT '',
+            status_code INTEGER DEFAULT 500,
+            error_message TEXT NOT NULL,
+            details TEXT DEFAULT '',
+            took_seconds REAL DEFAULT 0.0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_error_logs_created ON error_logs(created_at);
+
+        CREATE TABLE IF NOT EXISTS home_visit_extractions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            applicant_id TEXT UNIQUE NOT NULL,
+            display_applicant_id TEXT DEFAULT '',
+            zoho_source_record_id TEXT DEFAULT '',
+            zoho_record_id TEXT DEFAULT '',
+            student_full_name TEXT DEFAULT '',
+            gender TEXT DEFAULT '',
+            family_status TEXT DEFAULT '',
+            volunteer_name TEXT DEFAULT '',
+            co_volunteer_name TEXT DEFAULT '',
+            date_of_visit TEXT DEFAULT '',
+            photo_kept_at_home TEXT DEFAULT '',
+            govt_id_verified_json TEXT DEFAULT '[]',
+            govt_id_other_text TEXT DEFAULT '',
+            house_ownership TEXT DEFAULT '',
+            rent_amount TEXT DEFAULT '',
+            type_of_home TEXT DEFAULT '',
+            type_of_ceiling TEXT DEFAULT '',
+            num_bedrooms TEXT DEFAULT '',
+            bedroom_type TEXT DEFAULT '',
+            bathroom_type TEXT DEFAULT '',
+            kitchen_type TEXT DEFAULT '',
+            assets_at_home_json TEXT DEFAULT '[]',
+            electricity_bill TEXT DEFAULT '',
+            has_other_assets TEXT DEFAULT '',
+            has_other_income TEXT DEFAULT '',
+            income_type TEXT DEFAULT '',
+            has_loans TEXT DEFAULT '',
+            college_fee TEXT DEFAULT '',
+            fee_management_plan TEXT DEFAULT '',
+            fee_without_scholarship TEXT DEFAULT '',
+            has_health_issues TEXT DEFAULT '',
+            health_issues TEXT DEFAULT '',
+            study_3_years_commitment TEXT DEFAULT '',
+            can_attend_training_15km TEXT DEFAULT '',
+            parent_ready_skill_classes TEXT DEFAULT '',
+            other_scholarships_details TEXT DEFAULT '',
+            volunteer_opinion TEXT DEFAULT '',
+            recommend_student TEXT DEFAULT '',
+            additional_comments TEXT DEFAULT '',
+            relationship_details_json TEXT DEFAULT '[]',
+            family_members_json TEXT DEFAULT '[]',
+            other_assets_json TEXT DEFAULT '[]',
+            other_income_sources_json TEXT DEFAULT '[]',
+            loan_details_json TEXT DEFAULT '[]',
+            full_markdown TEXT DEFAULT '',
+            status TEXT DEFAULT 'queued',
+            sync_error TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS fee_request_extractions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            zoho_record_id TEXT UNIQUE NOT NULL,
+            scholar_id TEXT DEFAULT '',
+            scholar_name TEXT DEFAULT '',
+            email TEXT DEFAULT '',
+            course_name TEXT DEFAULT '',
+            college_name TEXT DEFAULT '',
+            fees_year TEXT DEFAULT '',
+            fees_sem TEXT DEFAULT '',
+            bill_files_json TEXT DEFAULT '[]',
+            bank_link TEXT DEFAULT '',
+            bonafide_file TEXT DEFAULT '',
+            bill_status TEXT DEFAULT 'pending',
+            bill_markdown TEXT DEFAULT '',
+            bank_status TEXT DEFAULT 'pending',
+            bank_markdown TEXT DEFAULT '',
+            bonafide_status TEXT DEFAULT 'pending',
+            bonafide_markdown TEXT DEFAULT '',
+            status TEXT DEFAULT 'queued',
+            error_message TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS zoho_pipelines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            slug TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'skill',
+            description TEXT DEFAULT '',
+            zoho_app TEXT DEFAULT 'iatc-selection-one-app',
+            source_report TEXT DEFAULT '',
+            target_form TEXT DEFAULT '',
+            target_report TEXT DEFAULT '',
+            storage_table TEXT DEFAULT '',
+            steps_json TEXT DEFAULT '[]',
+            schema_json TEXT DEFAULT '{}',
+            sample_markdown TEXT DEFAULT '',
+            push_to_zoho INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
         """)
 
         cols = {r[1] for r in conn.execute("PRAGMA table_info(extractions)").fetchall()}
@@ -167,6 +283,14 @@ def init_db() -> None:
             conn.execute("ALTER TABLE extractions ADD COLUMN prompt TEXT DEFAULT ''")
         if "meta_json" not in cols:
             conn.execute("ALTER TABLE extractions ADD COLUMN meta_json TEXT")
+        hv_cols = {r[1] for r in conn.execute("PRAGMA table_info(home_visit_extractions)").fetchall()}
+        if "display_applicant_id" not in hv_cols:
+            conn.execute("ALTER TABLE home_visit_extractions ADD COLUMN display_applicant_id TEXT DEFAULT ''")
+        if "user_id" not in hv_cols:
+            conn.execute("ALTER TABLE home_visit_extractions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        fr_cols = {r[1] for r in conn.execute("PRAGMA table_info(fee_request_extractions)").fetchall()}
+        if "user_id" not in fr_cols:
+            conn.execute("ALTER TABLE fee_request_extractions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
 
         scols = {r[1] for r in conn.execute("PRAGMA table_info(skilled_models)").fetchall()}
         if "mcp_connector_ids" not in scols:

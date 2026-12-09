@@ -19,7 +19,8 @@ KEEP_BACKUPS = 15
 
 CORE_TABLES = {
     "users", "api_keys", "extractions", "skilled_models", "chat_messages", "cloud_models",
-    "mcp_connectors", "dots", "dot_spaces", "dot_space_messages", "sqlite_sequence",
+    "mcp_connectors", "dots", "dot_spaces", "dot_space_messages", "error_logs",
+    "home_visit_extractions", "fee_request_extractions", "zoho_pipelines", "sqlite_sequence",
 }
 
 _READ_RE = re.compile(r"^\s*(select|with|pragma|explain|values)\b", re.I)
@@ -122,3 +123,94 @@ def run_sql(sql: str) -> dict:
 
 def valid_identifier(name: str) -> bool:
     return bool(_IDENT_RE.match(name or ""))
+
+
+def _table_meta(conn: sqlite3.Connection, table: str) -> list[dict]:
+    if not valid_identifier(table):
+        raise ValueError("Invalid table name")
+    row = conn.execute(
+        "SELECT type FROM sqlite_master WHERE type IN ('table','view') AND name = ?",
+        (table,),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Table '{table}' not found")
+    return [dict(r) for r in conn.execute(f"PRAGMA table_info({_q(table)})").fetchall()]
+
+
+def list_table_rows(
+    table: str,
+    limit: int = 100,
+    offset: int = 0,
+    search: str = "",
+    sort_col: str = "",
+    sort_dir: str = "desc",
+) -> dict:
+    limit = max(1, min(int(limit or 100), 500))
+    offset = max(0, int(offset or 0))
+    direction = "ASC" if str(sort_dir).lower() == "asc" else "DESC"
+    with get_db() as conn:
+        cols_info = _table_meta(conn, table)
+        col_names = [c["name"] for c in cols_info]
+        where_sql = ""
+        params: list = []
+        q_str = (search or "").strip()
+        if q_str and col_names:
+            likes = " OR ".join(f"CAST({_q(c)} AS TEXT) LIKE ?" for c in col_names)
+            where_sql = f"WHERE ({likes})"
+            params.extend([f"%{q_str}%"] * len(col_names))
+
+        order_col = sort_col if sort_col in col_names else ("id" if "id" in col_names else "rowid")
+        order_expr = _q(order_col) if order_col in col_names else "rowid"
+        total = conn.execute(f"SELECT count(*) FROM {_q(table)} {where_sql}", params).fetchone()[0]
+
+        if table == "extractions":
+            sql = (
+                f"SELECT e.*, coalesce(u.username, '') AS _username FROM extractions e "
+                f"LEFT JOIN users u ON e.user_id = u.id "
+                f"{where_sql.replace('CAST(', 'CAST(e.') if where_sql else ''} "
+                f"ORDER BY e.{order_expr} {direction} LIMIT ? OFFSET ?"
+            )
+            # fallback cleanly if search references columns
+            if where_sql:
+                likes = " OR ".join(f"CAST(e.{_q(c)} AS TEXT) LIKE ?" for c in col_names)
+                sql = (
+                    f"SELECT e.*, coalesce(u.username, '') AS _username FROM extractions e "
+                    f"LEFT JOIN users u ON e.user_id = u.id WHERE ({likes}) "
+                    f"ORDER BY e.{order_expr} {direction} LIMIT ? OFFSET ?"
+                )
+        else:
+            sql = f"SELECT rowid AS _rowid, * FROM {_q(table)} {where_sql} ORDER BY {order_expr} {direction} LIMIT ? OFFSET ?"
+
+        rows_raw = conn.execute(sql, [*params, limit, offset]).fetchall()
+        rows = []
+        for r in rows_raw:
+            d = {}
+            for k in r.keys():
+                v = r[k]
+                d[k] = f"<{len(v)} bytes>" if isinstance(v, bytes) else v
+            rows.append(d)
+        return {"ok": True, "table": table, "total": total, "rows": rows, "limit": limit, "offset": offset}
+
+
+def insert_table_row(table: str, values: dict) -> dict:
+    with get_db() as conn:
+        cols_info = _table_meta(conn, table)
+        valid_cols = {c["name"] for c in cols_info}
+        clean = {k: (None if v == "" else v) for k, v in (values or {}).items() if k in valid_cols}
+        if not clean:
+            raise ValueError("Provide at least one column value to insert.")
+        _backup()
+        cols_sql = ", ".join(_q(k) for k in clean)
+        marks = ", ".join("?" for _ in clean)
+        cur = conn.execute(f"INSERT INTO {_q(table)} ({cols_sql}) VALUES ({marks})", list(clean.values()))
+        return {"ok": True, "id": cur.lastrowid}
+
+
+def delete_table_row(table: str, row_id: int) -> bool:
+    with get_db() as conn:
+        cols_info = _table_meta(conn, table)
+        col_names = {c["name"] for c in cols_info}
+        key_col = "id" if "id" in col_names else "rowid"
+        _backup()
+        cur = conn.execute(f"DELETE FROM {_q(table)} WHERE {key_col} = ?", (row_id,))
+        return cur.rowcount > 0
