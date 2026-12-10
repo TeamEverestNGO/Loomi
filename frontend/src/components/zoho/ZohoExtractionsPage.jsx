@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bot, ClipboardList, LayoutDashboard, ListChecks, Settings2, Sparkles } from 'lucide-react';
 import { Button } from '../ui/kit';
 import CustomPipelinePanel from './CustomPipelinePanel';
+import CollegeModelPanel from './CollegeModelPanel';
 import FeeRequestAgentPanel from './FeeRequestAgentPanel';
 import HomeVisitPanel from './HomeVisitPanel';
 import PipelineBuilderModal from './PipelineBuilderPage';
@@ -53,6 +54,8 @@ export default function HomeVisitDashboard({ notify, initialPipeline = 'home-vis
     );
   } else if (pipeline === 'fee-request') {
     content = <FeeRequestAgentPanel key={pipeline} tab={tab} setTab={setTab} notify={notify} />;
+  } else if (pipeline === 'college-model') {
+    content = <CollegeModelPanel key={pipeline} pipeline={active} tab={tab} setTab={setTab} notify={notify} />;
   } else if (pipeline !== 'home-visit' && active) {
     content = <CustomPipelinePanel key={pipeline} pipeline={active} tab={tab} setTab={setTab} notify={notify} />;
   } else {

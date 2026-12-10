@@ -276,6 +276,29 @@ def init_db() -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS college_extractions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            workdrive_folder_id TEXT DEFAULT '',
+            workdrive_file_id TEXT DEFAULT '',
+            file_name TEXT DEFAULT '',
+            file_path TEXT DEFAULT '',
+            applicant_id TEXT DEFAULT '',
+            token_number TEXT DEFAULT '',
+            student_name TEXT DEFAULT '',
+            interviewer_name TEXT DEFAULT '',
+            family_type TEXT DEFAULT '',
+            college_name TEXT DEFAULT '',
+            course_name TEXT DEFAULT '',
+            recommend_student TEXT DEFAULT '',
+            raw_markdown TEXT DEFAULT '',
+            extracted_json TEXT DEFAULT '{}',
+            status TEXT DEFAULT 'queued',
+            error_message TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
         """)
 
         cols = {r[1] for r in conn.execute("PRAGMA table_info(extractions)").fetchall()}

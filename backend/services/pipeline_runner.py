@@ -44,12 +44,14 @@ def _table_for_slug(slug: str) -> str:
         return "home_visit_extractions"
     if slug == "fee-request":
         return "fee_request_extractions"
+    if slug == "college-model":
+        return "college_extractions"
     safe = _IDENT_RE.sub("_", slug.replace("-", "_")).strip("_") or "custom"
     return f"pipeline_{safe}_extractions"
 
 
 def _ensure_custom_table(table_name: str) -> None:
-    if table_name in ("home_visit_extractions", "fee_request_extractions"):
+    if table_name in ("home_visit_extractions", "fee_request_extractions", "college_extractions"):
         return
     with get_db() as conn:
         conn.execute(f"""
@@ -119,6 +121,7 @@ def ensure_default_pipelines() -> None:
     bill_skill = get_skilled_model_by_name("Bill Receipt")
     bank_skill = get_skilled_model_by_name("Bank Passbook")
     bona_skill = get_skilled_model_by_name("Bonafide")
+    college_skill = get_skilled_model_by_name("College Model")
 
     defaults = [
         {
@@ -180,6 +183,28 @@ def ensure_default_pipelines() -> None:
                     "skill_name": "Bonafide",
                     "prompt": "Extract all Bonafide certificate fields and fee structure.",
                 },
+            ],
+        },
+        {
+            "slug": "college-model",
+            "name": "College Model",
+            "kind": "skill",
+            "description": "Read PDFs from Zoho WorkDrive folder, extract all 6 pages of TEAM EVEREST - INPERSON INTERVIEW using College Model skill, and store in Loomi DB.",
+            "zoho_app": "workdrive",
+            "source_report": "https://workdrive.teameverest.ngo/folder/pmev9f7b783699da243bb8014767bc6a212c0?layout=list",
+            "target_form": "",
+            "target_report": "",
+            "storage_table": "college_extractions",
+            "push_to_zoho": 0,
+            "steps": [
+                {
+                    "label": "College Interview PDF",
+                    "zoho_field": "WorkDrive_Folder_PDF",
+                    "field_type": "workdrive_link",
+                    "skill_id": college_skill["id"] if college_skill else 11,
+                    "skill_name": "College Model",
+                    "prompt": "Extract all 6 pages of TEAM EVEREST - INPERSON INTERVIEW into structured JSON.",
+                }
             ],
         },
     ]
@@ -480,6 +505,13 @@ def run_custom_pipeline_record(slug: str, zoho_record_id: str, raw_record: Optio
 def sync_pipeline_records(slug: str, user_id: Optional[int] = None) -> dict:
     if slug == "fee-request":
         return sync_new_fee_requests(user_id=user_id)
+    if slug == "college-model":
+        from backend.services.college_workdrive import DEFAULT_WORKDRIVE_FOLDER_URL, sync_college_workdrive
+        pipe = get_pipeline(slug) or {}
+        return sync_college_workdrive(
+            folder_url=pipe.get("source_report") or DEFAULT_WORKDRIVE_FOLDER_URL,
+            user_id=user_id,
+        )
     pipe = get_pipeline(slug)
     if not pipe:
         raise ValueError(f"Pipeline '{slug}' not found")
@@ -513,6 +545,9 @@ def list_pipeline_dashboard(slug: str, user_id: Optional[int] = None, limit: int
         return list_home_visit_dashboard(limit=limit, user_id=user_id)
     if slug == "fee-request":
         return list_fee_request_dashboard(limit=limit, user_id=user_id)
+    if slug == "college-model":
+        from backend.services.college_workdrive import list_college_dashboard
+        return list_college_dashboard(user_id=user_id)
     pipe = get_pipeline(slug)
     if not pipe:
         raise ValueError(f"Pipeline '{slug}' not found")

@@ -125,3 +125,45 @@ async def trigger_pipeline_webhook(
         background_tasks.add_task(pipeline_runner.run_custom_pipeline_record, slug, rid, None, user.get("id") if user else None)
         return {"ok": True, "status": "queued", "slug": slug, "zoho_record_id": rid}
     return await run_in_threadpool(pipeline_runner.sync_pipeline_records, slug, user.get("id") if user else None)
+
+
+class CollegeWorkdriveSyncRequest(BaseModel):
+    folder_url: Optional[str] = None
+
+
+@router.post("/college-model/sync")
+async def sync_college_model_workdrive(
+    req: CollegeWorkdriveSyncRequest,
+    user_and_key=Depends(require_user),
+):
+    from backend.services.college_workdrive import DEFAULT_WORKDRIVE_FOLDER_URL, sync_college_workdrive
+    user, _ = user_and_key
+    url = (req.folder_url or DEFAULT_WORKDRIVE_FOLDER_URL).strip()
+    try:
+        return await run_in_threadpool(sync_college_workdrive, url, user_id=user["id"])
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+
+@router.post("/college-model/upload")
+async def upload_college_model_pdf(
+    file: UploadFile = File(...),
+    user_and_key=Depends(require_user),
+):
+    from pathlib import Path
+    import re
+    from backend.services.college_workdrive import DOWNLOAD_DIR, extract_college_pdf
+
+    user, _ = user_and_key
+    fname = file.filename or "college_interview.pdf"
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", fname)
+    dest_dir = DOWNLOAD_DIR / "uploads"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / safe_name
+    raw = await file.read()
+    dest_path.write_bytes(raw)
+    try:
+        row = await run_in_threadpool(extract_college_pdf, dest_path, user_id=user["id"], file_name=fname)
+        return {"ok": True, "record": row}
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=f"College Model extraction failed: {err}")
