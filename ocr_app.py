@@ -16,6 +16,17 @@ from backend.routers import admin, audio, auth, dots, extractions, keys, mcp, oc
 app = FastAPI(title="Chandra OCR 2 Intelligence Platform")
 
 
+@app.on_event("startup")
+def _startup_resume_jobs():
+    try:
+        from backend.services.college_workdrive import resume_pending_college_jobs
+        n = resume_pending_college_jobs()
+        if n:
+            print(f"[startup] Resumed {n} pending College Model extraction job(s)")
+    except Exception as exc:
+        print(f"[startup] College Model resume skipped: {exc}")
+
+
 @app.exception_handler(Exception)
 async def _unhandled_exception_handler(request: Request, exc: Exception):
     db.log_error(

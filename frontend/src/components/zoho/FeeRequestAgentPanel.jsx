@@ -4,9 +4,10 @@ import { Button } from '../ui/kit';
 import { useExtractionData, useListView } from './useExtractionData';
 import { HeroSummary } from './ExtractionKit';
 import {
-  Avatar, BarList, Card, DailyChart, DataTable, DetailHeader, EmptyState, ErrorBanner, ExternalLinkChip, KpiCard, KpiGrid,
-  LinkAll, ListToolbar, OutputBlock, Page, RecordList, RecordRow, StatusBreakdown, StatusPill, countBy, downloadCsv, fmtDate,
+  Avatar, BarList, Card, DailyChart, DetailHeader, EmptyState, ErrorBanner, ExternalLinkChip, KpiCard, KpiGrid,
+  LinkAll, OutputBlock, Page, RecordList, RecordRow, StatusBreakdown, StatusPill, countBy, downloadCsv, fmtDate,
 } from './ExtractionKit';
+import ExtractionTable from './ExtractionTable';
 
 const SORTS = {
   newest: { label: 'Recently updated', fn: (a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) },
@@ -64,9 +65,17 @@ export default function FeeRequestAgentPanel({ tab = 'dashboard', setTab, notify
   /* ── detail ── */
   if (tab === 'extractions' && selected) {
     const s = selected;
+    const idx = view.all.findIndex((x) => x.zoho_record_id === s.zoho_record_id);
+    const nav = idx >= 0 ? {
+      index: idx,
+      total: view.all.length,
+      prev: view.all[idx - 1]?.zoho_record_id ?? null,
+      next: view.all[idx + 1]?.zoho_record_id ?? null,
+      go: (id) => setSelectedId(id),
+    } : null;
     return (
       <Page>
-        <DetailHeader onBack={() => setSelectedId(null)}
+        <DetailHeader onBack={() => setSelectedId(null)} nav={nav}
           avatar={<Avatar name={s.scholar_name} fallback={s.scholar_id} tone="violet" size="md" />}
           title={s.scholar_name || s.scholar_id || s.zoho_record_id} badge={<StatusPill status={s.status} />}
           meta={<span className="font-mono">Scholar ID <span className="text-ink">{s.scholar_id || '—'}</span> · Zoho {s.zoho_record_id}{s.course_name ? ` · ${s.course_name}` : ''}</span>}
@@ -89,29 +98,33 @@ export default function FeeRequestAgentPanel({ tab = 'dashboard', setTab, notify
   /* ── extractions list ── */
   if (tab === 'extractions') {
     return (
-      <Page>
-        <ListToolbar view={view} placeholder="Search Scholar ID, Name, Course…" extra={syncBtn}
-          onExport={() => downloadCsv('fee_request_extractions.csv', ['zoho_record_id', 'scholar_id', 'scholar_name', 'course_name', 'college_name', 'bill_status', 'bank_status', 'bonafide_status', 'status', 'updated_at'], view.all)}
-          filters={[
-            { id: 'all', label: 'All', count: stats.total },
-            { id: 'completed', label: 'Completed', count: stats.completed },
-            { id: 'in_progress', label: 'Running', count: stats.in_progress },
-            { id: 'error', label: 'Issues', count: issues },
-          ]} />
-        <ErrorBanner>{error}</ErrorBanner>
-        <DataTable rows={view.rows} rowKey={(r) => r.zoho_record_id} loading={loading && !data} view={view} onRowClick={(r) => open(r.zoho_record_id)}
-          empty={records.length ? <p className="px-4 py-10 text-center text-xs text-muted">No fee requests match your filter or search.</p> : emptyState}
-          columns={[
-            { key: 'scholar_name', header: 'Scholar', primary: true },
-            { key: 'scholar_id', header: 'Scholar ID', mono: true, render: (r) => r.scholar_id || r.zoho_record_id },
-            { key: 'course', header: 'Course / Sem', muted: true, render: (r) => [r.course_name, r.fees_sem].filter(Boolean).join(' · ') || '—' },
-            { key: 'bill_status', header: 'Bill Receipt', render: (r) => <StatusPill status={r.bill_status} /> },
-            { key: 'bank_status', header: 'Bank Passbook', render: (r) => <StatusPill status={r.bank_status} /> },
-            { key: 'bonafide_status', header: 'Bonafide', render: (r) => <StatusPill status={r.bonafide_status} /> },
-            { key: 'status', header: 'Status', render: (r) => <StatusPill status={r.status} /> },
-            { key: 'updated_at', header: 'Updated', muted: true, render: (r) => fmtDate(r.updated_at) },
-          ]} />
-      </Page>
+      <ExtractionTable
+        view={view}
+        placeholder="Search Scholar ID, Name, Course…"
+        extra={syncBtn}
+        onExport={() => downloadCsv('fee_request_extractions.csv', ['zoho_record_id', 'scholar_id', 'scholar_name', 'course_name', 'college_name', 'bill_status', 'bank_status', 'bonafide_status', 'status', 'updated_at'], view.all)}
+        filters={[
+          { id: 'all', label: 'All', count: stats.total },
+          { id: 'completed', label: 'Completed', count: stats.completed },
+          { id: 'in_progress', label: 'Running', count: stats.in_progress },
+          { id: 'error', label: 'Issues', count: issues },
+        ]}
+        error={error}
+        rowKey={(r) => r.zoho_record_id}
+        loading={loading && !data}
+        onRowClick={(r) => open(r.zoho_record_id)}
+        empty={records.length ? <p className="px-4 py-10 text-center text-xs text-muted">No fee requests match your filter or search.</p> : emptyState}
+        columns={[
+          { key: 'scholar_name', header: 'Scholar', primary: true },
+          { key: 'scholar_id', header: 'Scholar ID', mono: true, render: (r) => r.scholar_id || r.zoho_record_id },
+          { key: 'course', header: 'Course / Sem', muted: true, render: (r) => [r.course_name, r.fees_sem].filter(Boolean).join(' · ') || '—' },
+          { key: 'bill_status', header: 'Bill Receipt', render: (r) => <StatusPill status={r.bill_status} /> },
+          { key: 'bank_status', header: 'Bank Passbook', render: (r) => <StatusPill status={r.bank_status} /> },
+          { key: 'bonafide_status', header: 'Bonafide', render: (r) => <StatusPill status={r.bonafide_status} /> },
+          { key: 'status', header: 'Status', render: (r) => <StatusPill status={r.status} /> },
+          { key: 'updated_at', header: 'Updated', muted: true, render: (r) => fmtDate(r.updated_at) },
+        ]}
+      />
     );
   }
 

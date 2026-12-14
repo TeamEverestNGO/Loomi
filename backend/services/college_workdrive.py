@@ -492,6 +492,47 @@ def sync_college_workdrive(
     }
 
 
+_resume_lock = threading.Lock()
+_resume_started = False
+
+
+def resume_pending_college_jobs() -> int:
+    """Resume any queued/extracting College Model rows left over from a server restart."""
+    global _resume_started
+    with _resume_lock:
+        if _resume_started:
+            return 0
+        _resume_started = True
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, user_id, workdrive_folder_id, workdrive_file_id, file_name, file_path "
+            "FROM college_extractions WHERE status IN ('queued', 'extracting') ORDER BY id ASC"
+        ).fetchall()
+        if not rows:
+            return 0
+        conn.execute(
+            "UPDATE college_extractions SET status = 'queued', updated_at = CURRENT_TIMESTAMP "
+            "WHERE status = 'extracting'"
+        )
+    by_folder: dict[tuple[str, Optional[int]], list[dict[str, Any]]] = {}
+    for r in rows:
+        fid = r["workdrive_folder_id"] or parse_workdrive_folder(DEFAULT_WORKDRIVE_FOLDER_URL)[0]
+        key = (fid, r["user_id"])
+        by_folder.setdefault(key, []).append({
+            "row_id": r["id"],
+            "file_id": r["workdrive_file_id"],
+            "file_name": r["file_name"],
+            "path": r["file_path"] if r["file_path"] and Path(r["file_path"]).exists() else None,
+        })
+    for (folder_id, uid), jobs in by_folder.items():
+        threading.Thread(
+            target=_run_college_queue,
+            args=(jobs, folder_id, uid),
+            daemon=True,
+        ).start()
+    return len(rows)
+
+
 def list_college_dashboard(user_id: Optional[int] = None) -> dict[str, Any]:
     with get_db() as conn:
         if user_id is not None:
