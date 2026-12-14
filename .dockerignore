@@ -1,14 +1,51 @@
+# Version control & editor artifacts
 .git
+.github
 .gitignore
-node_modules
-frontend/node_modules
-frontend/dist
-static
-__pycache__
-*.pyc
-*.pyo
-*.log
+.vscode
+.idea
+*.swp
+*.swo
+.DS_Store
+
+# Secrets & environment files (managed in Coolify)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets/
+
+# Databases & runtime data
 chandra.db
 chandra.db-*
-data
-.env
+chandra_ocr.db
+*.bak-*
+data/
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend & local build artifacts (frontend uses ./frontend context)
+frontend/
+node_modules/
+static/
+*.log
+
+# Documentation & compose/infra files (preserve backend/db/presets/*.md)
+README.md
+docs/
+docker-compose*.yml
+compose*.yaml
+Dockerfile*
+nginx-authentik.conf

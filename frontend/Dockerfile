@@ -1,22 +1,27 @@
-FROM node:20-alpine AS builder
+# syntax=docker/dockerfile:1
 
-WORKDIR /app
+FROM node:22-alpine AS build
+WORKDIR /src
 
-COPY package*.json ./
-RUN npm ci
+RUN --mount=type=bind,source=package.json,target=package.json \
+    --mount=type=bind,source=package-lock.json,target=package-lock.json \
+    --mount=type=cache,target=/root/.npm \
+    npm ci
 
 COPY . .
 RUN npx vite build --outDir dist
 
-FROM nginx:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
 
-ENV NGINX_PORT=80
-ENV API_UPSTREAM=backend:8090
+ENV NGINX_PORT=8092 \
+    API_UPSTREAM=backend:8091
 
-COPY --from=builder /app/dist /usr/share/nginx/html
-COPY nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=build --chown=101:101 /src/dist /usr/share/nginx/html
+COPY --chown=101:101 nginx.conf.template /etc/nginx/templates/default.conf.template
 
-EXPOSE 80
+USER 101:101
+EXPOSE 8092
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD wget -qO- "http://127.0.0.1:${NGINX_PORT}/" >/dev/null || exit 1
+LABEL org.opencontainers.image.source="https://github.com/TeamEverestNGO/Loomi"
+
+CMD ["nginx", "-g", "daemon off;"]

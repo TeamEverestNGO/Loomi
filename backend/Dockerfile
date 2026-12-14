@@ -1,30 +1,45 @@
-FROM python:3.12-slim
+# syntax=docker/dockerfile:1
 
+FROM python:3.12-slim AS build
+WORKDIR /src
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+RUN --mount=type=bind,source=requirements.txt,target=requirements.txt \
+    --mount=type=cache,target=/root/.cache/pip \
+    pip install -r requirements.txt
+
+FROM python:3.12-slim AS runtime
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH" \
     HOST=0.0.0.0 \
-    PORT=8090 \
-    CHANDRA_DB_PATH=/app/data/chandra.db
+    PORT=8091 \
+    CHANDRA_DB_PATH=/app/data/chandra.db \
+    HF_HOME=/app/hf-cache \
+    XDG_CACHE_HOME=/app/hf-cache
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
         libgomp1 \
-        ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+        ca-certificates
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN groupadd --system --gid 1001 appgroup && \
+    useradd --system --uid 1001 --gid appgroup --no-create-home appuser && \
+    mkdir -p /app/data /app/hf-cache && \
+    chown -R 1001:1001 /app/data /app/hf-cache
 
-COPY ocr_app.py db.py models.json ./
-COPY backend ./backend
+COPY --from=build --chown=1001:1001 /opt/venv /opt/venv
+COPY --chown=1001:1001 ocr_app.py db.py models.json certificate_templates*.json ./
+COPY --chown=1001:1001 backend ./backend
 
-RUN mkdir -p /app/data
+USER 1001:1001
+EXPOSE 8091
 
-EXPOSE 8090
+LABEL org.opencontainers.image.source="https://github.com/TeamEverestNGO/Loomi"
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -sf "http://127.0.0.1:${PORT}/api/models" >/dev/null || exit 1
-
-CMD ["sh", "-c", "exec uvicorn ocr_app:app --host ${HOST:-0.0.0.0} --port ${PORT:-8090}"]
+CMD ["sh", "-c", "exec uvicorn ocr_app:app --host ${HOST:-0.0.0.0} --port ${PORT:-8091} --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 25"]

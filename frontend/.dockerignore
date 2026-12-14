@@ -1,4 +1,9 @@
+.git
+.gitignore
+.env
+.env.*
 node_modules
 dist
-.git
 *.log
+.DS_Store
+Dockerfile*

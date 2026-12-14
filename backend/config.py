@@ -24,6 +24,7 @@ _load_dotenv(ROOT_DIR / ".env")
 
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "8090"))
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGIN", "").split(",") if o.strip()]
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_PROMPT_MODEL = os.getenv("OLLAMA_PROMPT_MODEL", "qwen3.6:35b")

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import db
-from backend.config import HOST, PORT, STATIC_DIR, load_models
+from backend.config import CORS_ORIGINS, HOST, PORT, STATIC_DIR, load_models
 from backend.routers import admin, audio, auth, dots, extractions, keys, mcp, ocr, pipelines, skills, v1
 
 app = FastAPI(title="Chandra OCR 2 Intelligence Platform")
@@ -29,8 +29,8 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS or ["*"],
+    allow_credentials=bool(CORS_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
 )
