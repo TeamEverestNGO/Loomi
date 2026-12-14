@@ -31,7 +31,7 @@ def client_for(m: dict) -> OpenAI:
 def is_online(m: dict) -> bool:
     """Check whether a model's vLLM endpoint is reachable."""
     try:
-        client_for(m).with_options(timeout=2).models.list()
+        client_for(m).with_options(timeout=2, max_retries=0).models.list()
         return True
     except Exception:
         return False
