@@ -96,6 +96,11 @@ def resolve_user_role(username: str) -> str:
                     or ("communication" in g and "story" in g)
                     for g in clean_groups
                 )
+                has_fundraising = any(
+                    g in ("fundraising", "fundraiser", "fundraising team", "finance", "finance team", "employee")
+                    or "fundrais" in g
+                    for g in clean_groups
+                )
 
                 if has_admin:
                     role = "admin"
@@ -103,6 +108,8 @@ def resolve_user_role(username: str) -> str:
                     role = "tech"
                 elif has_cst:
                     role = "cst"
+                elif has_fundraising:
+                    role = "fundraising"
                 else:
                     role = "unauthorized"
 

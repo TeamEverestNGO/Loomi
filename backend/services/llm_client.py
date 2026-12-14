@@ -1175,7 +1175,7 @@ def apply_user_prompt(
                 "kind": "read",
             },
         )
-    elif tools:
+    elif connectors:
         emit_progress(
             progress_id,
             {

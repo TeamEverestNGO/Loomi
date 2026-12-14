@@ -106,7 +106,7 @@ def build_oauth_provider(
 
     metadata = OAuthClientMetadata(
         redirect_uris=[AnyUrl(effective_redirect)],
-        client_name="Chandra AI MCP",
+        client_name="Loomi MCP",
         token_endpoint_auth_method="none",
     )
     return OAuthClientProvider(
@@ -175,7 +175,7 @@ def start_oauth_flow(
 
     metadata = OAuthClientMetadata(
         redirect_uris=[AnyUrl(redirect_uri)],
-        client_name="Chandra AI MCP",
+        client_name="Loomi MCP",
         token_endpoint_auth_method="none",
     )
     provider = OAuthClientProvider(

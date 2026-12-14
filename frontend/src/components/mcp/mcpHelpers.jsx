@@ -35,6 +35,17 @@ export const MCP_PRESETS = [
     authMode: 'oauth',
   },
   {
+    id: 'airtable',
+    label: 'Airtable MCP',
+    defaultName: 'Airtable MCP',
+    defaultUrl: 'https://mcp.airtable.com/mcp',
+    transport: 'streamable_http',
+    urlPlaceholder: 'https://mcp.airtable.com/mcp (or your Airtable MCP URL)',
+    authHint: 'Uses Airtable OAuth 2.1 login — click "Connect with OAuth" after saving, or use Bearer PAT.',
+    defaultHeaderKey: 'Authorization',
+    authMode: 'oauth',
+  },
+  {
     id: 'custom',
     label: 'Custom MCP',
     defaultName: '',
