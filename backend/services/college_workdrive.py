@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 
@@ -13,7 +14,7 @@ import db
 from backend.db.core import get_db
 from backend.db.skills import get_skilled_model_by_name
 from backend.services.image_prep import expand_upload_paths
-from backend.services.llm_client import run_direct_vision
+from backend.services.llm_client import call_ollama_vision_batch, resolve_prompt_target, run_direct_vision
 
 DEFAULT_WORKDRIVE_FOLDER_URL = (
     "https://workdrive.teameverest.ngo/folder/pmev9f7b783699da243bb8014767bc6a212c0?layout=list"
@@ -193,6 +194,30 @@ def _parse_json_response(raw: str) -> dict[str, Any]:
     return {}
 
 
+def _parse_all_json_objects(raw: str) -> dict[str, Any]:
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    # Strip markdown code fences if present while keeping all blocks
+    cleaned = _JSON_FENCE_RE.sub(lambda m: "\n" + m.group(1).strip() + "\n", text)
+    decoder = json.JSONDecoder()
+    merged: dict[str, Any] = {}
+    idx = 0
+    n = len(cleaned)
+    while idx < n:
+        pos = cleaned.find("{", idx)
+        if pos == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(cleaned, pos)
+            if isinstance(obj, dict):
+                _deep_merge(merged, obj)
+            idx = end
+        except Exception:
+            idx = pos + 1
+    return merged
+
+
 def _deep_merge(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
     for k, v in src.items():
         if v is None or v == "" or v == []:
@@ -202,6 +227,72 @@ def _deep_merge(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
         else:
             dst[k] = v
     return dst
+
+
+_PAGE_PROMPTS = [
+    (
+        "Extract ONLY Page 1 (Student Interview) as valid JSON:\n"
+        '{"token_number":str|null,"applicant_id":str|null,"student_name":str|null,"interviewer_name":str|null,'
+        '"student_interview":{"career_goals":str|null,"strengths":str|null,"weaknesses":str|null,'
+        '"extracurricular_activities":str|null,"won_prizes_in_school":str|null,'
+        '"part_time_job_past_3_years":"Yes"|"No"|null,"part_time_jobs_count":str|null,'
+        '"job_role":str|null,"job_salary":str|null,"total_duration_months":str|null,'
+        '"attend_training_15km_sunday":"Yes"|"No"|"May be"|"Not Sure"|null}}'
+    ),
+    (
+        "Extract ONLY Page 2 (Family Background, 2A Family Details, 2B Sibling Data) as valid JSON:\n"
+        '{"family_background":{"family_type":str|null,"who_joined_interview":str|null,"who_joined_others":str|null,'
+        '"death_or_separation_details":[{"family_member":str|null,"year_of_death_separation":str|null,"reason":str|null}],'
+        '"family_members_in_house":[{"family_member":str|null,"name":str|null,"age":str|null,"education":str|null,"occupation":str|null,"monthly_income":str|null}],'
+        '"sibling_data":[{"family_member":str|null,"name":str|null,"age":str|null,"education":str|null,"school_or_college":str|null,"fees":str|null,"occupation":str|null,"monthly_income":str|null}]}}'
+    ),
+    (
+        "Extract ONLY Page 3 (2C Income Details & College Fees) as valid JSON:\n"
+        '{"income_details":{"has_other_income":str|null,"other_income_amount":str|null,"own_other_assets_or_properties":str|null,'
+        '"other_assets_details":str|null,"debt_amount":str|null,"debt_amount_in_words":str|null,"plus_2_school_fees":str|null,'
+        '"have_joined_college":str|null,"college_name_and_city":str|null,"course_name":str|null,'
+        '"college_fees_per_semester":str|null,"college_fees_per_year":str|null,"planning_to_join_details":str|null,'
+        '"how_pay_college_fees":str|null,"has_health_issues":str|null,"health_issues_details":str|null,"student_phone_model":str|null}}'
+    ),
+    (
+        "Extract ONLY Page 4 (2D Family Background Check, Housing, Assets, Loans, 2-Wheeler) as valid JSON:\n"
+        '{"family_background_check":{"total_family_members_living":str|null,"house":str|null,"rent_or_lease_amount":str|null,'
+        '"type_of_house":str|null,"type_of_ceiling":str|null,"bathroom":str|null,"kitchen_type":str|null,'
+        '"assets":[str],"assets_others":str|null,"last_electricity_bill":str|null,'
+        '"grandparents_parents_student_assets":str|null,"grandparents_parents_student_assets_details":str|null,'
+        '"other_source_of_income":str|null,"other_source_of_income_details":str|null,"has_loans":str|null,'
+        '"loan_details":[{"sr_no":str|null,"loan_purpose":str|null,"loan_amount_taken":str|null,"pending_loan_amount":str|null}],'
+        '"has_2_wheeler":str|null,"num_two_wheelers":str|null,"two_wheeler_names":str|null}}'
+    ),
+    (
+        "Extract ONLY Page 5 (Volunteer Feedback) as valid JSON:\n"
+        '{"volunteer_feedback":{"first_impression_student":str|null,"clarity_rating":str|null,"confidence_level":str|null,'
+        '"hard_work_needed":str|null,"personal_motivation":str|null,"social_skill":str|null,'
+        '"regularly_attend_training":str|null,"first_impression_family":str|null,"recommend_student":str|null,"comments":str|null}}'
+    ),
+    (
+        "Extract ONLY Page 6 (Final Interview & Student Skill Set) as valid JSON:\n"
+        '{"final_interview":{"first_impression_student":str|null,"first_impression_family":str|null,'
+        '"confidence_level":str|null,"financial_need_comments":str|null,"regularly_attend_training":str|null,'
+        '"hard_work_needed":str|null,"will_recommend":str|null,"skill_training_and_other_comments":str|null}}'
+    ),
+]
+
+
+def _extract_pages_parallel(image_paths: list[tuple[str, Path]], skill: dict[str, Any]) -> str:
+    chosen = resolve_prompt_target(skill["base_model"] or "qwen3.6:35b", False, None)["chosen"]
+    sys_prompt = "You are an expert OCR specialist for Team Everest College Model forms. Return ONLY valid JSON, no markdown or extra text."
+    use_per_page = len(image_paths) == 6
+
+    def _one(idx_item: tuple[int, tuple[str, Path]]) -> tuple[int, str]:
+        idx, (page_name, img_path) = idx_item
+        prompt = _PAGE_PROMPTS[idx] if use_per_page else skill["system_prompt"]
+        res = call_ollama_vision_batch([img_path], sys_prompt, f"Source image: {page_name}\n{prompt}", chosen)
+        return idx, (res[0] if res else "")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = sorted(pool.map(_one, enumerate(image_paths)), key=lambda x: x[0])
+    return "\n\n---\n\n".join(txt for _, txt in results if txt)
 
 
 def extract_college_pdf(
@@ -243,17 +334,15 @@ def extract_college_pdf(
             if not image_paths:
                 raise RuntimeError("; ".join(errs) or f"Could not render pages from {fname}")
 
-            vis = run_direct_vision(
-                image_paths,
-                skill["system_prompt"],
-                text_model=skill["base_model"] or "qwen3.6:35b",
-            )
-            raw_output = "\n\n---\n\n".join(vis or [])
-        parsed: dict[str, Any] = {}
-        for page_raw in vis or []:
-            page_json = _parse_json_response(page_raw)
-            if page_json:
-                _deep_merge(parsed, page_json)
+            raw_output = _extract_pages_parallel(image_paths, skill)
+            if not raw_output:
+                vis = run_direct_vision(
+                    image_paths,
+                    skill["system_prompt"],
+                    text_model=skill["base_model"] or "qwen3.6:35b",
+                )
+                raw_output = vis[0] if isinstance(vis, (list, tuple)) and vis else (vis if isinstance(vis, str) else "")
+        parsed = _parse_all_json_objects(raw_output)
         if not parsed:
             raise RuntimeError("Model returned non-JSON output for College Model extraction.")
 
@@ -314,7 +403,8 @@ def extract_college_pdf(
 
 def _run_college_queue(jobs: list[dict[str, Any]], folder_id: str, user_id: Optional[int]) -> None:
     dest_dir = DOWNLOAD_DIR / folder_id
-    for job in jobs:
+
+    def _process_one(job: dict[str, Any]) -> None:
         row_id = job["row_id"]
         try:
             pdf_path = job.get("path")
@@ -337,6 +427,9 @@ def _run_college_queue(jobs: list[dict[str, Any]], folder_id: str, user_id: Opti
                 )
             db.log_error("college_model", err, details=f"row_id={row_id} file={job.get('file_name')}")
 
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(_process_one, jobs))
+
 
 def sync_college_workdrive(
     folder_url: str = DEFAULT_WORKDRIVE_FOLDER_URL,
@@ -351,18 +444,27 @@ def sync_college_workdrive(
         files = _list_oauth_pdfs(folder_id)
 
     with get_db() as conn:
-        existing_ids = {
+        done_ids = {
             r["workdrive_file_id"]
             for r in conn.execute(
-                "SELECT workdrive_file_id FROM college_extractions WHERE workdrive_file_id != '' AND status IN ('done', 'queued', 'extracting')"
+                "SELECT workdrive_file_id FROM college_extractions WHERE workdrive_file_id != '' AND status = 'done'"
+            ).fetchall()
+        }
+        pending_map = {
+            r["workdrive_file_id"]: r["id"]
+            for r in conn.execute(
+                "SELECT id, workdrive_file_id FROM college_extractions WHERE workdrive_file_id != '' AND status IN ('queued', 'extracting')"
             ).fetchall()
         }
         jobs = []
         skipped = 0
         for item in files:
             fid = str(item.get("file_id") or "")
-            if fid and fid in existing_ids:
+            if fid and fid in done_ids:
                 skipped += 1
+                continue
+            if fid and fid in pending_map:
+                jobs.append({**item, "row_id": pending_map[fid]})
                 continue
             cur = conn.execute(
                 """
