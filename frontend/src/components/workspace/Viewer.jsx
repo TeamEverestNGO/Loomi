@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { FileText, Layers, Trophy } from 'lucide-react';
-import { parseCached } from '../lib/parse';
+import { parseCached } from '../../lib/parse';
 import ScanPane from './ScanPane';
 import ResultPane from './ResultPane';
 import CompareView from './CompareView';

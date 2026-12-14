@@ -234,7 +234,7 @@ export default function ExtractionTable({
       {view && (
         <div
           ref={toolbarRef}
-          className={`sticky -top-px z-20 -mx-4 space-y-2.5 border-b px-4 py-3 backdrop-blur-md transition-[border-color,box-shadow,background-color] duration-200 motion-reduce:transition-none sm:-mx-8 sm:px-8 ${stuck ? 'border-line bg-canvas/95 shadow-md' : 'border-transparent bg-canvas/80'}`}
+          className={`sticky -top-px z-20 -mx-4 space-y-2.5 border-b px-4 py-3 backdrop-blur-xl transition-[border-color,box-shadow,background-color] duration-200 motion-reduce:transition-none sm:-mx-8 sm:px-8 ${stuck ? 'border-line bg-canvas/80 shadow-md' : 'border-transparent bg-canvas/50'}`}
         >
           <ListToolbar view={view} filters={filters} placeholder={placeholder} onExport={onExport} extra={extra} />
           {filtered && !loading && (

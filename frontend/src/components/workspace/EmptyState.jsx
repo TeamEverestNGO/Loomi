@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, BookOpen, Clipboard, Plus } from 'lucide-react';
-import { SAMPLE_DOCUMENTS } from '../lib/sampleDocs';
+import { SAMPLE_DOCUMENTS } from '../../lib/sampleDocs';
 
 /**
  * Opening screen, in the spirit of the Sketch City hero, but built from the

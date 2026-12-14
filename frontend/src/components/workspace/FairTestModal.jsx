@@ -1,6 +1,6 @@
 import { BookOpen, Sparkles } from 'lucide-react';
-import Modal, { ModalBody, ModalFooter } from './ui/Modal';
-import { Button } from './ui/kit';
+import Modal, { ModalBody, ModalFooter } from '../ui/Modal';
+import { Button } from '../ui/kit';
 
 const STEPS = [
   {

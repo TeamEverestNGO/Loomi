@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Paperclip, Pencil, X } from 'lucide-react';
-import { formatClock, pickAudioMime, startGlyphCanvasLoop } from './voice/glyphEngine';
+import { formatClock, pickAudioMime, startGlyphCanvasLoop } from './glyphEngine';
 
 const VARIANT_KEY = 'chandra.voiceVariant.v2';
 const ring = 'outline-none focus-visible:ring-2 focus-visible:ring-accent/45 focus-visible:ring-offset-1 focus-visible:ring-offset-surface';

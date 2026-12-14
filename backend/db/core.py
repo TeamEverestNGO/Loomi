@@ -299,6 +299,41 @@ def init_db() -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS training_examples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            source TEXT DEFAULT 'chat',
+            extraction_id INTEGER,
+            skill_name TEXT DEFAULT '',
+            model TEXT DEFAULT '',
+            filename TEXT DEFAULT '',
+            image_path TEXT DEFAULT '',
+            prompt TEXT DEFAULT '',
+            original_output TEXT DEFAULT '',
+            corrected_output TEXT DEFAULT '',
+            approved INTEGER DEFAULT 1,
+            used_in_run_id INTEGER,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS training_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            base_model TEXT DEFAULT 'qwen3.6:35b',
+            output_model_name TEXT DEFAULT 'loomi-ft:latest',
+            num_examples INTEGER DEFAULT 0,
+            epochs INTEGER DEFAULT 3,
+            learning_rate REAL DEFAULT 0.0002,
+            status TEXT DEFAULT 'queued',
+            dataset_path TEXT DEFAULT '',
+            adapter_path TEXT DEFAULT '',
+            log_text TEXT DEFAULT '',
+            error_message TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            finished_at TIMESTAMP
+        );
         """)
 
         cols = {r[1] for r in conn.execute("PRAGMA table_info(extractions)").fetchall()}

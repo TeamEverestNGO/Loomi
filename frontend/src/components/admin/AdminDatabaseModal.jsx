@@ -1,21 +1,22 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Code2, Copy, Download, Gauge, Key,
+  AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Code2, Copy, Download, Gauge, GraduationCap, Key,
   KeyRound, LayoutDashboard, Link2, Plus, RefreshCw, ScrollText, Search, Shield, Table2, Terminal,
   Trash2, X,
 } from 'lucide-react';
-import ChandraMark from './ChandraMark';
-import RowInspector from './admin/RowInspector';
-import SchemaStudio from './admin/SchemaStudio';
-import SqlEditor from './admin/SqlEditor';
-import OverviewDashboard from './admin/OverviewDashboard';
-import ApiKeysManager from './admin/ApiKeysManager';
-import LogsExplorer from './admin/LogsExplorer';
-import QueryPerformance from './admin/QueryPerformance';
-import { AUTO_MS, n } from './admin/adminHelpers';
-import { copyToClipboard } from '../lib/clipboard';
-import Modal, { ModalBody, ModalFooter, isModalOpen } from './ui/Modal';
-import { Button } from './ui/kit';
+import ChandraMark from '../brand/ChandraMark';
+import RowInspector from './RowInspector';
+import SchemaStudio from './SchemaStudio';
+import SqlEditor from './SqlEditor';
+import OverviewDashboard from './OverviewDashboard';
+import ApiKeysManager from './ApiKeysManager';
+import LogsExplorer from './LogsExplorer';
+import QueryPerformance from './QueryPerformance';
+import TrainingPanel from './TrainingPanel';
+import { AUTO_MS, n } from './adminHelpers';
+import { copyToClipboard } from '../../lib/clipboard';
+import Modal, { ModalBody, ModalFooter, isModalOpen } from '../ui/Modal';
+import { Button } from '../ui/kit';
 
 const SHORT_TYPES = {
   INTEGER: 'int8', TEXT: 'text', REAL: 'float8', NUMERIC: 'numeric',
@@ -370,6 +371,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
           {railBtn(section === 'keys', 'API Keys', Key, () => goSection('keys'))}
           {railBtn(section === 'logs', 'Logs', ScrollText, () => goSection('logs'), errorCount)}
           {railBtn(section === 'perf', 'Query performance', Gauge, () => goSection('perf'))}
+          {railBtn(section === 'training', 'Self-Training', GraduationCap, () => goSection('training'))}
         </aside>
 
         {/* Table list (Table Editor only) */}
@@ -429,6 +431,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
         {section === 'keys' && <ApiKeysManager live={live} notify={notify} />}
         {section === 'logs' && <LogsExplorer live={live} />}
         {section === 'perf' && <QueryPerformance live={live} history={queryHistory} />}
+        {section === 'training' && <TrainingPanel live={live} notify={notify} />}
 
         {/* The SQL editor stays mounted so open tabs and results survive switching sections */}
         <div className={section === 'sql' ? 'flex min-w-0 flex-1' : 'hidden'}>

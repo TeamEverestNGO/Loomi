@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Code2, FileText, Key, RefreshCw } from 'lucide-react';
-import Modal, { ModalBody, ModalFooter } from './ui/Modal';
-import { Button, IconButton, Tabs } from './ui/kit';
-import { dayGroup, ownedBy, pickText } from './apikeys/apiKeyHelpers';
-import { copyToClipboard } from '../lib/clipboard';
-import CodeSamplesTab from './apikeys/CodeSamplesTab';
-import { ExtractionHistoryDetail, ExtractionHistoryList } from './apikeys/ExtractionHistoryTab';
-import KeysTab from './apikeys/KeysTab';
+import Modal, { ModalBody, ModalFooter } from '../ui/Modal';
+import { Button, IconButton, Tabs } from '../ui/kit';
+import { dayGroup, ownedBy, pickText } from './apiKeyHelpers';
+import { copyToClipboard } from '../../lib/clipboard';
+import CodeSamplesTab from './CodeSamplesTab';
+import { ExtractionHistoryDetail, ExtractionHistoryList } from './ExtractionHistoryTab';
+import KeysTab from './KeysTab';
 
 export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
   const base = (apiBase || (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8090')).replace(/\/$/, '');

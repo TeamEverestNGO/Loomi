@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2, Lock, RotateCcw, ShieldCheck, TriangleAlert, User } from 'lucide-react';
-import TemporalLoom from './TemporalLoom';
-import LoomiMark from './LoomiMark';
+import TemporalLoom from '../brand/TemporalLoom';
+import LoomiMark from '../brand/LoomiMark';
 
 /*
   Design note
@@ -280,6 +280,7 @@ export default function LoginPage({ onLoginSuccess, recoveryUrl }) {
 
   const replay = () => {
     setIntroRun((n) => n + 1);
+    loomRef.current?.replayIntro();
   };
 
   // Focus the form once it is visible
@@ -371,10 +372,19 @@ export default function LoginPage({ onLoginSuccess, recoveryUrl }) {
     [P.userRight, 0.5, 'in'], [P.passRight, 0.6, 'in'], [P.stemOut, 1.1, 'out'],
   ];
 
+  useEffect(() => {
+    const id = 'loomi-login-styles';
+    if (document.getElementById(id)) return;
+    const style = document.createElement('style');
+    style.id = id;
+    style.textContent = css;
+    document.head.appendChild(style);
+    return () => { style.remove(); };
+  }, []);
+
   return (
     <div className={`relative isolate min-h-screen w-full overflow-hidden ${dark ? 'bg-[#030308]' : 'bg-[#c89b6d] lc-light'} text-[#f4efe6] selection:bg-[#e8b86a]/30`}>
-      <TemporalLoom ref={loomRef} key={introRun} mode="full" sky={!dark} aria-hidden="true" intro={true} className="!fixed inset-0 z-0 pointer-events-none" />
-      <style>{css}</style>
+      <TemporalLoom ref={loomRef} mode="full" sky={!dark} aria-hidden="true" intro={true} className="!fixed inset-0 z-0 pointer-events-none" />
 
       <div
         className={`pointer-events-none relative z-10 flex min-h-screen flex-col items-center justify-center px-5 pb-16 pt-20 transition-all duration-500 sm:px-8 ${surging ? 'scale-95 opacity-0' : ''}`}>

@@ -4,16 +4,16 @@ import {
   ExternalLink, Eye, FileText, LayoutGrid, List, Loader2, Mic, Pencil,
   Plug, Plus, Search, ShieldCheck, Sparkles, Trash2,
 } from 'lucide-react';
-import { MarkdownBody } from './chat/MarkdownBody';
-import ThinkingBlock from './chat/ThinkingBlock';
-import { SourceChips } from './chat/TextResponse';
-import { KEYFRAMES } from './chat/chatStyles';
-import { RESPONSE_CSS } from './chat/responseUi';
-import { focus, startProgressPoll } from './chat/chatUtils';
-import { copyToClipboard } from '../lib/clipboard';
-import GlyphMoundVoiceInput from './GlyphMoundVoiceInput';
-import ApprovalCard from './dots/ApprovalCard';
-import DotEditorModal, { dotColorOf } from './dots/DotEditorModal';
+import { MarkdownBody } from '../chat/MarkdownBody';
+import ThinkingBlock from '../chat/ThinkingBlock';
+import { SourceChips } from '../chat/TextResponse';
+import { KEYFRAMES } from '../chat/chatStyles';
+import { RESPONSE_CSS } from '../chat/responseUi';
+import { focus, startProgressPoll } from '../chat/chatUtils';
+import { copyToClipboard } from '../../lib/clipboard';
+import GlyphMoundVoiceInput from '../voice/GlyphMoundVoiceInput';
+import ApprovalCard from './ApprovalCard';
+import DotEditorModal, { dotColorOf } from './DotEditorModal';
 
 const SLASH_COMMANDS = [
   { id: 'h1', label: 'Heading 1', desc: 'Large section title', insert: '# ' },

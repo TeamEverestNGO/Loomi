@@ -5,22 +5,22 @@ import { useTheme } from './lib/useTheme';
 import { useRouter, normalizePath } from './lib/useRouter';
 import { SAMPLE_DOCUMENTS } from './lib/sampleDocs';
 import { isAudioOrVideoFile, isSupportedUploadFile, MEDIA_ACCEPT, UNSUPPORTED_FILE_MSG } from './lib/mediaFiles';
-import Sidebar from './components/Sidebar';
-import ChatView, { jobToConversation } from './components/ChatView';
-import HomeDashboard from './components/HomeDashboard';
-import ShortcutsModal from './components/ShortcutsModal';
-import FairTestModal from './components/FairTestModal';
-import LoginPage from './components/LoginPage';
-import ApiKeysModal from './components/ApiKeysModal';
-import SkillsModal from './components/SkillsModal';
-import McpConnectorsModal from './components/McpConnectorsModal';
-import DotsWorkspace from './components/DotsWorkspace';
-import AdminDatabasePage from './components/AdminDatabaseModal';
+import Sidebar from './components/sidebar/Sidebar';
+import ChatView, { jobToConversation } from './components/workspace/ChatView';
+import HomeDashboard from './components/workspace/HomeDashboard';
+import ShortcutsModal from './components/workspace/ShortcutsModal';
+import FairTestModal from './components/workspace/FairTestModal';
+import LoginPage from './components/auth/LoginPage';
+import ApiKeysModal from './components/apikeys/ApiKeysModal';
+import SkillsModal from './components/workspace/SkillsModal';
+import McpConnectorsModal from './components/mcp/McpConnectorsModal';
+import DotsWorkspace from './components/dots/DotsWorkspace';
+import AdminDatabasePage from './components/admin/AdminDatabaseModal';
 import ZohoExtractionsPage from './components/zoho/ZohoExtractionsPage';
-import NotFoundPage from './components/NotFoundPage';
-import TemporalLoom from './components/TemporalLoom';
-import AsteroidBeltBackground from './components/AsteroidBeltBackground';
-import AstronautLoader from './components/AstronautLoader';
+import NotFoundPage from './components/workspace/NotFoundPage';
+import TemporalLoom from './components/brand/TemporalLoom';
+import AsteroidBeltBackground from './components/brand/AsteroidBeltBackground';
+import SessionCheck from './components/auth/SessionCheck';
 
 const BASE_TITLE = 'Loomi';
 const TOAST_MS = 2800;
@@ -44,6 +44,7 @@ export default function App() {
   const { path, navigate } = useRouter();
   const [currentUser, setCurrentUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [introDone, setIntroDone] = useState(false);
   const [selected, setSelected] = useState(null); // receipt from this session
   const [draft, setDraft] = useState({ files: [], note: '' }); // files and prompt waiting to be sent
   const [prompts, setPrompts] = useState({}); // prompt sent with each receipt, by job id
@@ -499,21 +500,14 @@ export default function App() {
 
   /* ------------------------------ render ------------------------------ */
 
-  if (authChecking) {
+  if (!introDone) {
     return (
-      <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-canvas text-ink">
-        <AsteroidBeltBackground
-          dark={dark}
-          busy
-          className="!fixed inset-0 z-0 pointer-events-none"
-        />
-        <AstronautLoader
-          size="lg"
-          label={BASE_TITLE}
-          sublabel="Checking your session…"
-          className="relative z-10 animate-rise p-6"
-        />
-      </div>
+      <SessionCheck
+        dark={dark}
+        checked={!authChecking}
+        signedIn={!!currentUser}
+        onDone={() => setIntroDone(true)}
+      />
     );
   }
 

@@ -1,6 +1,6 @@
 import { ArrowLeft, Home } from 'lucide-react';
-import HangingKeychain3D from './HangingKeychain3D';
-import { Button } from './ui/kit';
+import HangingKeychain3D from '../brand/HangingKeychain3D';
+import { Button } from '../ui/kit';
 
 export default function NotFoundPage({ onHome }) {
   return (

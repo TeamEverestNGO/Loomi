@@ -2586,7 +2586,7 @@ class LoomEngine {
       powerPreference: 'high-performance',
     });
     this.renderer.toneMapping = THREE.NoToneMapping;
-    this.renderer.setClearColor(0x000000, 1);
+    this.renderer.setClearColor(this.sky ? 0xc78f61 : 0x030308, 1);
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.classList.add('loom-canvas');
 
@@ -2674,6 +2674,7 @@ class LoomEngine {
     this.resizeObserver.observe(container);
     this.resize();
     this.updateCamera(0, 0);
+    this.frame(0);
   }
 
   start(): void {
@@ -3114,6 +3115,7 @@ const TemporalLoom = React.forwardRef<TemporalLoomHandle, TemporalLoomProps>(fun
     setOrbiting(false);
     if (!intro || software) engine.seek(0, INTRO.settle);
     engineRef.current = engine;
+    engine.start();
 
     const visibility = new IntersectionObserver(([entry]) => (entry.isIntersecting ? engine.start() : engine.stop()));
     visibility.observe(stage);

@@ -3,13 +3,13 @@
  * (Skills, Agents, custom pipelines). If you need a table, status, KPI, chart,
  * filter bar or empty state: use it from here so every screen looks and behaves the same.
  */
-import { useMemo, useRef, useState } from 'react';
+import { isValidElement, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy,
   Download, FileText, Loader2, Search, X,
 } from 'lucide-react';
 import { Button } from '../ui/kit';
-import HangingKeychain3D from '../HangingKeychain3D';
+import AstronautLoader from '../brand/AstronautLoader';
 import { copyToClipboard } from '../../lib/clipboard';
 
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
@@ -44,6 +44,7 @@ export const STATUS = {
 };
 
 export function StatusPill({ status }) {
+  if (isValidElement(status)) return status;
   const m = STATUS[status] || { label: status || 'Unknown', tone: 'muted', icon: Clock };
   const Icon = m.icon;
   return (
@@ -117,7 +118,7 @@ export const Page = ({ children, className = '' }) => (
 export function Card({ id, title, hint, subtitle, right, children, className = '', pad = true }) {
   hint = hint ?? subtitle;
   return (
-    <section id={id} className={`overflow-hidden rounded-2xl border border-line bg-surface ${className}`}>
+    <section id={id} className={`overflow-hidden rounded-2xl border border-line/80 bg-surface/80 backdrop-blur-md ${className}`}>
       {(title || right) && (
         <header className="flex items-center justify-between gap-3 border-b border-line/60 px-5 py-3.5">
           <div className="min-w-0">
@@ -141,10 +142,10 @@ export const ErrorBanner = ({ children }) =>
     </div>
   ) : null;
 
-export function EmptyState({ letter = 'L', title, text, action }) {
+export function EmptyState({ title, text, action }) {
   return (
-    <div className="pb-12 pt-2 text-center">
-      <HangingKeychain3D letter={letter} cameraZ={5.2} className="mx-auto h-48 max-w-xs" />
+    <div className="pb-12 pt-6 text-center">
+      <AstronautLoader size="lg" className="mx-auto mb-5" />
       <p className="text-sm font-bold text-ink">{title}</p>
       {text && <p className="mx-auto mt-1 max-w-sm text-xs text-muted">{text}</p>}
       {action && <div className="mt-4 flex justify-center">{action}</div>}
@@ -490,7 +491,7 @@ export function DataTable({ columns, rows, rowKey, onRowClick, loading, empty, v
 
   if (bare) return body;
   return (
-    <div className="overflow-hidden rounded-2xl border border-line bg-surface">
+    <div className="overflow-hidden rounded-2xl border border-line/80 bg-surface/80 backdrop-blur-md">
       {body}
       {view && <Pagination view={view} />}
     </div>

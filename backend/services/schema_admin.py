@@ -20,7 +20,8 @@ KEEP_BACKUPS = 15
 CORE_TABLES = {
     "users", "api_keys", "extractions", "skilled_models", "chat_messages", "cloud_models",
     "mcp_connectors", "dots", "dot_spaces", "dot_space_messages", "error_logs",
-    "home_visit_extractions", "fee_request_extractions", "college_extractions", "zoho_pipelines", "sqlite_sequence",
+    "home_visit_extractions", "fee_request_extractions", "college_extractions", "zoho_pipelines",
+    "training_examples", "training_runs", "sqlite_sequence",
 }
 
 _READ_RE = re.compile(r"^\s*(select|with|pragma|explain|values)\b", re.I)

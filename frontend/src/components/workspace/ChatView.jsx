@@ -1,24 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Composer from './Composer';
-import { parseCached } from '../lib/parse';
-import { isAudioOrVideoFile } from '../lib/mediaFiles';
-import { copyToClipboard } from '../lib/clipboard';
-import ArtifactPanel, { ArtifactCard, Lightbox } from './chat/ArtifactPanel';
-import { ActionRow, ErrorNote, ModelTabs, Thumb, TypedText, UserBubble } from './chat/MessageParts';
-import ThinkingBlock from './chat/ThinkingBlock';
-import { KEYFRAMES } from './chat/chatStyles';
-import { parseTableData } from './chat/tableParser';
+import { parseCached } from '../../lib/parse';
+import { isAudioOrVideoFile } from '../../lib/mediaFiles';
+import { copyToClipboard } from '../../lib/clipboard';
+import ArtifactPanel, { ArtifactCard, Lightbox } from '../chat/ArtifactPanel';
+import { ActionRow, ErrorNote, ModelTabs, Thumb, TypedText, UserBubble } from '../chat/MessageParts';
+import ThinkingBlock from '../chat/ThinkingBlock';
+import { KEYFRAMES } from '../chat/chatStyles';
+import { parseTableData } from '../chat/tableParser';
 import {
   DEFAULT_RATIO, clampRatio, downloadBlob, extractionTitle, focus, fullDate, isWide, jobToConversation, kindOf,
   metaLine, readRatio, recordToConversation, reducedMotion, saveRatio, shouldBeArtifact, slugify, splitMultiArtifacts,
   startProgressPoll, titleFrom, toCsv,
-} from './chat/chatUtils';
+} from '../chat/chatUtils';
 // Response views: one per kind of answer.
-import { TranscriptCard, TranscriptPanel } from './chat/TranscriptView';
-import { ExtractionCard, ExtractionInline, ExtractionPanel } from './chat/ExtractionView';
-import { PreviewStrip, SourceChips, TextResponse } from './chat/TextResponse';
-import { AttachmentChip } from './chat/AttachmentChip';
-import { RESPONSE_CSS } from './chat/responseUi';
+import { TranscriptCard, TranscriptPanel } from '../chat/TranscriptView';
+import { ExtractionCard, ExtractionInline, ExtractionPanel } from '../chat/ExtractionView';
+import { PreviewStrip, SourceChips, TextResponse } from '../chat/TextResponse';
+import { AttachmentChip } from '../chat/AttachmentChip';
+import { RESPONSE_CSS } from '../chat/responseUi';
 
 export { jobToConversation, recordToConversation };
 
@@ -586,6 +586,27 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
                     onCopy={copy}
                     onOpen={null}
                     onRetry={runRetry}
+                    onTrain={async () => {
+                      try {
+                        const res = await fetch('/api/training/examples', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            source: conversation.isTextChat ? 'chat' : 'ocr',
+                            model: active.label || '',
+                            filename: conversation.title || '',
+                            prompt: conversation.prompt || conversation.title || '',
+                            original_output: active.text || '',
+                            corrected_output: body,
+                            approved: true,
+                          }),
+                        });
+                        if (res.ok) notify?.('Saved to Self-Training dataset');
+                        else notify?.('Could not save training example', 'error');
+                      } catch {
+                        notify?.('Could not save training example', 'error');
+                      }
+                    }}
                     meta={`${isEdited ? 'Edited · ' : ''}${conversation.isApi ? 'API · ' : ''}${metaLine(active.label, active.totalTokens, active.took)}`}
                   />
                 )}

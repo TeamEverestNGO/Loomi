@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UploadCloud } from 'lucide-react';
-import { isSupportedUploadFile, UNSUPPORTED_FILE_MSG } from '../lib/mediaFiles';
+import { isSupportedUploadFile, UNSUPPORTED_FILE_MSG } from '../../lib/mediaFiles';
 import Composer from './Composer';
 import ChatView, { ChatSkeleton, recordToConversation } from './ChatView';
-import ChandraMark from './ChandraMark';
+import ChandraMark from '../brand/ChandraMark';
 
 const greeting = () => {
   const h = new Date().getHours();

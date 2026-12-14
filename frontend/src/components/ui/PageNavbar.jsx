@@ -70,7 +70,7 @@ export default function PageNavbar({
 
   return (
     <header
-      className={`relative z-20 flex-none overflow-hidden border-b bg-surface px-4 transition-shadow duration-300 sm:px-8 ${
+      className={`relative z-20 flex-none overflow-hidden border-b bg-surface/75 px-4 backdrop-blur-xl transition-shadow duration-300 sm:px-8 ${
         compact ? 'border-line shadow-[0_10px_24px_-16px_rgba(0,0,0,0.4)]' : 'border-line/80'
       } ${className}`}
     >

@@ -1,6 +1,6 @@
 import { Keyboard } from 'lucide-react';
-import Modal, { ModalBody, ModalFooter } from './ui/Modal';
-import { Button } from './ui/kit';
+import Modal, { ModalBody, ModalFooter } from '../ui/Modal';
+import { Button } from '../ui/kit';
 
 export default function ShortcutsModal({ open, onClose }) {
   const shortcuts = [

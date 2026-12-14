@@ -146,13 +146,21 @@ export default function HomeVisitDashboard({ notify, initialPipeline = 'home-vis
   }
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-canvas">
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-canvas/20 backdrop-blur-[2px]">
       <ExtractionSidebar skills={skills} agents={agents} active={pipeline} onSelect={select} onBack={onBack}
         onCreate={(k) => setBuilder({ kind: k, editing: null })} />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <PageNavbar
-          top={<PipelineSwitcher pipelines={pipelines} active={pipeline} onSelect={select} />}
+          top={
+            <PipelineSwitcher
+              pipelines={pipelines}
+              agents={agents}
+              active={pipeline}
+              onSelect={select}
+              onCreate={(k) => setBuilder({ kind: k, editing: null })}
+            />
+          }
           icon={kind === 'agent' ? Bot : ClipboardList}
           iconTone={kind === 'agent' ? 'violet' : 'accent'}
           breadcrumb={['Zoho Extractions', kind === 'agent' ? 'Agents' : 'Skills', ...(builder ? [builder.editing ? 'Edit' : 'New'] : [])]}
@@ -196,7 +204,7 @@ export default function HomeVisitDashboard({ notify, initialPipeline = 'home-vis
         <div
           ref={scrollRef}
           onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-canvas"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-transparent"
         >
           {content}
         </div>

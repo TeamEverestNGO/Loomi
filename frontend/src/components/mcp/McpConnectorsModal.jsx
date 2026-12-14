@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Check, CheckSquare, ExternalLink, Loader2, Plug, Plus, RefreshCw, Search, ShieldCheck, Square, Trash2, Wrench,
 } from 'lucide-react';
-import Modal, { ConfirmDialog, ModalFooter, ModalSplit } from './ui/Modal';
+import Modal, { ConfirmDialog, ModalFooter, ModalSplit } from '../ui/Modal';
 import {
   Button, Field, Segmented, Switch, fieldCls, focusRing, useArmed, useUnsavedGuard,
-} from './ui/kit';
-import { MCP_PRESETS, TRANSPORTS, blankConnectorForm, connectorToForm, formToHeaders } from './mcp/mcpHelpers';
+} from '../ui/kit';
+import { MCP_PRESETS, TRANSPORTS, blankConnectorForm, connectorToForm, formToHeaders } from './mcpHelpers';
 
 const AUTH_MODES = [
   { id: 'oauth', label: 'OAuth 2.1' },

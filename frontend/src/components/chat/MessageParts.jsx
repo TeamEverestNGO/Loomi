@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Check, Clock, Copy, Eye, FileText, Loader2, RotateCw } from 'lucide-react';
+import { AlertTriangle, Check, Clock, Copy, Eye, FileText, GraduationCap, Loader2, RotateCw } from 'lucide-react';
 import { MarkdownBody } from './MarkdownBody';
 import { focus, iconBtn, pillBtn } from './chatUtils';
 
@@ -123,7 +123,7 @@ export function ModelTabs({ results, activeId, onSelect }) {
   );
 }
 
-export function ActionRow({ show, copied, onCopy, onOpen, onRetry, meta }) {
+export function ActionRow({ show, copied, onCopy, onOpen, onRetry, onTrain, meta }) {
   return (
     <div className="cx-actions -ml-1.5 flex items-center gap-0.5" data-show={show || undefined}>
       <button onClick={onCopy} aria-label={copied ? 'Copied' : 'Copy'} title={copied ? 'Copied' : 'Copy'} className={iconBtn}>
@@ -137,6 +137,11 @@ export function ActionRow({ show, copied, onCopy, onOpen, onRetry, meta }) {
       {onRetry && (
         <button onClick={onRetry} aria-label="Run again" title="Run again" className={iconBtn}>
           <RotateCw size={14} />
+        </button>
+      )}
+      {onTrain && (
+        <button onClick={onTrain} aria-label="Save for self-training" title="Save for self-training" className={iconBtn}>
+          <GraduationCap size={14} />
         </button>
       )}
       {meta && <span className="ml-1.5 truncate font-mono text-[11px] text-muted/70">{meta}</span>}

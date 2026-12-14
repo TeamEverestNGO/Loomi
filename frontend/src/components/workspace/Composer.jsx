@@ -3,14 +3,14 @@ import { createPortal } from 'react-dom';
 import {
   ArrowUp, Check, ChevronDown, Cloud, Cpu, FileText, Loader2, Mic, Paperclip, Sparkles, Trash2, UploadCloud, X,
 } from 'lucide-react';
-import GlyphMoundVoiceInput from './GlyphMoundVoiceInput';
-import McpPicker from './mcp/McpPicker';
+import GlyphMoundVoiceInput from '../voice/GlyphMoundVoiceInput';
+import McpPicker from '../mcp/McpPicker';
 import {
   isAudioOrVideoFile as isAudioFile,
   isSupportedUploadFile as isSupported,
   MEDIA_ACCEPT,
   UNSUPPORTED_FILE_MSG,
-} from '../lib/mediaFiles';
+} from '../../lib/mediaFiles';
 
 const focus =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';

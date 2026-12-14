@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen, Check, Copy, FileText, Globe, Plug, Plus, Search, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
-import Modal, { ConfirmDialog, ModalFooter, ModalSplit } from './ui/Modal';
+import Modal, { ConfirmDialog, ModalFooter, ModalSplit } from '../ui/Modal';
 import {
   Button, Chip, EmptyState, Field, ToggleCard, fieldCls, focusRing, useArmed, useUnsavedGuard,
-} from './ui/kit';
+} from '../ui/kit';
 
 const FALLBACK_MODEL = 'qwen3.6:35b';
 const MAX_FILE_BYTES = 1024 * 1024; // 1 MB per uploaded file

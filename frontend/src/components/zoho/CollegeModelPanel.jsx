@@ -861,7 +861,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
                 onClick={() => open(r.id)}
                 title={r.student_name || r.applicant_id || r.file_name}
                 subtitle={`${r.applicant_id || 'No ID'} · ${r.file_name} · ${fmtDate(r.updated_at)}`}
-                status={<StatusPill status={pillStatus(r.status)} />}
+                status={pillStatus(r.status)}
               />
             ))}
           </RecordList>

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, Star, StarOff, Trash2 } from 'lucide-react';
 import { focus, gradient, rowActive, rowIdle } from './sidebarHelpers';
-import ChandraMark from '../ChandraMark';
+import ChandraMark from '../brand/ChandraMark';
 
 export function Logo() {
   return (

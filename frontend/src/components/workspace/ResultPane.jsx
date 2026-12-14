@@ -28,9 +28,9 @@ import {
   toMarkdownTable,
   toStructuredJson,
   toTsv,
-} from '../lib/parse';
-import { download } from '../lib/download';
-import { copyToClipboard as writeClipboard } from '../lib/clipboard';
+} from '../../lib/parse';
+import { download } from '../../lib/download';
+import { copyToClipboard as writeClipboard } from '../../lib/clipboard';
 
 /* -------------------------------------------------------------------------- */
 /*  Helpers                                                                   */

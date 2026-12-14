@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, BookOpen, Check, ChevronRight, ChevronUp, CircleDot, Clock, HelpCircle, Loader2, LogOut,
+  AlertTriangle, BookOpen, Check, ChevronLeft, ChevronRight, ChevronUp, CircleDot, ClipboardList, Clock, HelpCircle, Loader2, LogOut,
   MessageSquare, Moon, MoreHorizontal, PanelLeft, Plug, Plus, RefreshCw, RotateCw, Search, Settings, ShieldCheck,
   SlidersHorizontal, Sparkles, Star, Sun, Trash2, X,
 } from 'lucide-react';
 import {
   JOB_LABEL, SB_CSS, dayGroup, focus, iconBtn, isApiRow, jobState, miniBtn, num, ownedBy,
   readStars, rowActive, rowBase, rowIdle, rowType, timeAgo,
-} from './sidebar/sidebarHelpers';
-import { Logo, MenuItem, NavRow, RowMenu, SectionLabel, Skeleton } from './sidebar/SidebarMenus';
-import SettingsModal from './sidebar/SettingsModal';
-import { isModalOpen } from './ui/Modal';
+} from './sidebarHelpers';
+import { Logo, MenuItem, NavRow, RowMenu, SectionLabel, Skeleton } from './SidebarMenus';
+import LoomiMark from '../brand/LoomiMark';
+import SettingsModal from './SettingsModal';
+import SunMoonThemeToggle, { applyDocumentTheme } from '../brand/SunMoonThemeToggle';
+import AstronautLoader from '../brand/AstronautLoader';
+import HangingKeychain3D from '../brand/HangingKeychain3D';
+import { isModalOpen } from '../ui/Modal';
 
 const HISTORY_LIMIT = 30;
 
@@ -48,8 +52,8 @@ function Kbd({ children }) {
 export default function Sidebar({
   models, user, jobs = [], activeJobId = null, onSelectJob, onRemove, onRetry, onClearAll, onClearDone,
   selectedExtractionId = null, onSelectExtraction, refreshKey = 0, open = true, onToggle, onHome,
-  onOpenApiKeys, onOpenDatabase, onOpenSkills, onOpenDots, onOpenMcp,
-  isDatabaseActive = false, isApiKeysActive = false, isSkillsActive = false, isDotsActive = false, isMcpActive = false,
+  onOpenApiKeys, onOpenDatabase, onOpenSkills, onOpenDots, onOpenMcp, onOpenHomeVisits,
+  isDatabaseActive = false, isApiKeysActive = false, isSkillsActive = false, isDotsActive = false, isMcpActive = false, isHomeVisitsActive = false,
   onOpenFairTest, onOpenShortcuts, onLogout, dark, onToggleTheme,
 }) {
   const [history, setHistory] = useState(null);
@@ -388,15 +392,27 @@ export default function Sidebar({
           <>
             <button onClick={afterMobile(onHome)} aria-label="Go to home" className={`flex min-w-0 items-center gap-2 rounded-lg py-1 pr-2 ${focus}`}>
               <Logo />
-              <span className="truncate font-display text-[15px] font-semibold tracking-tight text-ink">Chandra AI</span>
+              <span className="truncate font-display text-[15px] font-semibold tracking-tight text-ink">Loomi</span>
             </button>
-            <button onClick={onToggle} aria-label={desktop ? 'Collapse sidebar' : 'Close sidebar'} title="Collapse sidebar (B)" className={iconBtn}>
-              {desktop ? <PanelLeft size={16} /> : <X size={16} />}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <SunMoonThemeToggle
+                theme={dark ? 'dark' : 'light'}
+                onThemeChange={(next) => {
+                  if ((next === 'dark') !== !!dark) onToggleTheme?.();
+                }}
+                size={30}
+                title={dark ? 'Switch to light theme' : 'Switch to dark theme'}
+              />
+              {!desktop && (
+                <button onClick={onToggle} aria-label="Close sidebar" title="Close sidebar" className={iconBtn}>
+                  <X size={16} />
+                </button>
+              )}
+            </div>
           </>
         ) : (
-          <button onClick={onToggle} aria-label="Expand sidebar" data-tip="Expand sidebar (B)" className={`sb-tip relative ${iconBtn}`}>
-            <PanelLeft size={16} />
+          <button onClick={onToggle} aria-label="Expand sidebar" data-tip="Expand sidebar (B)" className={`sb-tip relative grid h-8 w-8 place-items-center rounded-xl transition hover:bg-sunk/60`}>
+            <LoomiMark size={20} />
           </button>
         )}
       </div>
@@ -486,6 +502,7 @@ export default function Sidebar({
                 </div>
               </div>
             </div>
+            <NavRow icon={ClipboardList} label="Zoho Extractions" iconTone="text-ok" expanded active={isHomeVisitsActive} onClick={afterMobile(onOpenHomeVisits)} />
           </>
         ) : (
           /* Collapsed rail: keep icons only, no nesting */
@@ -493,6 +510,7 @@ export default function Sidebar({
             <NavRow icon={Sparkles} label="Skilled models" iconTone="text-violet" expanded={false} active={isSkillsActive} onClick={afterMobile(onOpenSkills)} />
             <NavRow icon={Plug} label="MCP connectors" iconTone="text-accent" expanded={false} active={isMcpActive} onClick={afterMobile(onOpenMcp)} />
             <NavRow icon={CircleDot} label="AI Dots" iconTone="text-accent" expanded={false} active={isDotsActive} onClick={afterMobile(onOpenDots)} />
+            <NavRow icon={ClipboardList} label="Zoho Extractions" iconTone="text-ok" expanded={false} active={isHomeVisitsActive} onClick={afterMobile(onOpenHomeVisits)} />
           </>
         )}
       </div>
@@ -567,10 +585,9 @@ export default function Sidebar({
               );
             })()}
 
-            {history === null ? (
-              <div className="space-y-1.5 px-1 pt-3" role="status" aria-label="Loading history">
-                <Skeleton className="h-3 w-16" />
-                <Skeleton className="h-7" /><Skeleton className="h-7 w-5/6" /><Skeleton className="h-7 w-4/6" />
+            {history === null || refreshing ? (
+              <div className="flex items-center justify-center px-2 py-6" aria-label="Loading history">
+                <AstronautLoader size="sm" sublabel={refreshing ? 'Refreshing history…' : 'Loading chats…'} className="animate-fadeIn" />
               </div>
             ) : failed && mine.length === 0 ? (
               <div role="alert" className="mx-1 mt-2 rounded-xl border border-danger/25 bg-danger/5 p-3">
@@ -582,11 +599,9 @@ export default function Sidebar({
               </div>
             ) : mine.length === 0 ? (
               jobRows.length === 0 && (
-                <div className="mx-1 mt-4 flex flex-col items-center rounded-xl border border-dashed border-line/70 px-4 py-6 text-center">
-                  <span className="grid h-9 w-9 place-items-center rounded-full bg-ink/[0.05] text-muted">
-                    <MessageSquare size={16} />
-                  </span>
-                  <p className="mt-2.5 text-[13px] font-medium text-ink">No chats yet</p>
+                <div className="mx-1 mt-3 flex flex-col items-center rounded-xl border border-dashed border-line/70 px-3 pb-5 pt-1 text-center">
+                  <HangingKeychain3D letter="L" cameraZ={5.6} className="h-36 w-full" />
+                  <p className="mt-1 text-[13px] font-medium text-ink">No chats yet</p>
                   <p className="mt-0.5 text-xs leading-relaxed text-muted">Start a new chat or drop in a file. Your extractions and transcripts will appear here.</p>
                   <button onClick={afterMobile(onHome)} className={`mt-3 inline-flex items-center gap-1 rounded-lg bg-accent/12 px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent/20 ${focus}`}>
                     <Plus size={12} strokeWidth={2.6} /> New chat
@@ -666,9 +681,6 @@ export default function Sidebar({
               </div>
               <div className="border-t border-line/60 pt-1">
                 <MenuItem icon={Settings} label="Settings" onClick={closeMenu(() => setSettingsOpen(true))} />
-                {onOpenFairTest && <MenuItem icon={BookOpen} label="Fair test guide" onClick={closeMenu(afterMobile(onOpenFairTest))} />}
-                {onOpenShortcuts && <MenuItem icon={HelpCircle} label="Keyboard shortcuts" hint="?" onClick={closeMenu(onOpenShortcuts)} />}
-                <MenuItem icon={dark ? Sun : Moon} label={dark ? 'Light theme' : 'Dark theme'} onClick={closeMenu(onToggleTheme)} />
                 <MenuItem icon={RefreshCw} label="Refresh history" onClick={closeMenu(load)} />
               </div>
               <div className="mt-1 border-t border-line/60 pt-1">
@@ -715,7 +727,15 @@ export default function Sidebar({
 
   if (desktop) {
     return (
-      <aside aria-label="Sidebar" className={`relative z-20 h-full flex-none border-r border-white/40 bg-surface/45 backdrop-blur-2xl transition-[width] duration-200 motion-reduce:transition-none dark:border-white/10 dark:bg-sunk/60 ${open ? 'w-72' : 'w-[52px]'}`}>
+      <aside aria-label="Sidebar" className={`hv-sidebar relative z-20 h-full flex-none transition-[width] duration-200 motion-reduce:transition-none ${open ? 'w-72' : 'w-[52px]'}`}>
+        <button
+          onClick={onToggle}
+          title={open ? 'Collapse sidebar (B)' : 'Expand sidebar (B)'}
+          aria-label={open ? 'Collapse sidebar' : 'Expand sidebar'}
+          className="absolute -right-3 top-[60px] z-30 grid h-6 w-6 place-items-center rounded-full border border-line bg-surface text-muted shadow-md transition hover:scale-110 hover:border-accent hover:text-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          {open ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}
+        </button>
         {menus}
         {renderPanel(open)}
       </aside>
@@ -732,7 +752,7 @@ export default function Sidebar({
       )}
       {open && (
         <div className="fixed inset-0 z-40 flex">
-          <aside role="dialog" aria-modal="true" aria-label="Sidebar" className="h-full w-72 max-w-[85vw] border-r border-white/40 bg-surface/80 shadow-2xl backdrop-blur-2xl animate-fadeIn dark:border-white/10 dark:bg-sunk/85">
+          <aside role="dialog" aria-modal="true" aria-label="Sidebar" className="hv-sidebar h-full w-72 max-w-[85vw] shadow-2xl animate-fadeIn">
             {renderPanel(true)}
           </aside>
           <button aria-label="Close sidebar" onClick={onToggle} className="flex-1 bg-black/30 backdrop-blur-[2px]" />

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import GlyphMoundVoiceInput from '../GlyphMoundVoiceInput';
+import GlyphMoundVoiceInput from '../voice/GlyphMoundVoiceInput';
 import { focus } from './chatUtils';
 
 const EASE = 'cubic-bezier(0.23,1,0.32,1)';

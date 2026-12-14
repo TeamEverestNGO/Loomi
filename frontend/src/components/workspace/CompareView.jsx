@@ -23,10 +23,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { parseCached } from '../lib/parse';
-import { markWords, scoreCached } from '../lib/metrics';
-import { download } from '../lib/download';
-import { copyToClipboard } from '../lib/clipboard';
+import { parseCached } from '../../lib/parse';
+import { markWords, scoreCached } from '../../lib/metrics';
+import { download } from '../../lib/download';
+import { copyToClipboard } from '../../lib/clipboard';
 
 const pct = (x) => (Math.min(Math.max(0, x), 1) * 100).toFixed(1) + '%';
 const accNum = (cer) => Math.max(0, 1 - Math.min(cer, 1));

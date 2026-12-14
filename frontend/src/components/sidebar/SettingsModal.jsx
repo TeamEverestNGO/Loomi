@@ -4,7 +4,7 @@ import {
   Settings, SlidersHorizontal, Sun, User,
 } from 'lucide-react';
 import Modal, { ModalBody } from '../ui/Modal';
-import SunMoonThemeToggle from '../SunMoonThemeToggle';
+import SunMoonThemeToggle from '../brand/SunMoonThemeToggle';
 import { focus } from './sidebarHelpers';
 
 const TABS = [

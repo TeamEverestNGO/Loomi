@@ -8,7 +8,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { getCategoryMeta, prettyLabel } from '../lib/parse';
+import { getCategoryMeta, prettyLabel } from '../../lib/parse';
 
 const ToolButton = ({ label, onClick, on, children, shortcut }) => (
   <button
