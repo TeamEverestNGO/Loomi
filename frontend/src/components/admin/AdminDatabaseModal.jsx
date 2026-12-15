@@ -1,6 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowLeft, Check, Columns3, Command, Download, Gauge,
+  AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, Columns3, Command, Download, Eye, Gauge,
   GraduationCap, Key, LayoutDashboard, Plus, RefreshCw, Rows3, ScrollText,
   Search, Shield, Table2, Terminal, X,
 } from 'lucide-react';
