@@ -4,7 +4,7 @@ import Modal, { ModalBody, ModalFooter } from '../ui/Modal';
 import { Button } from '../ui/kit';
 import { copyToClipboard } from '../../lib/clipboard';
 import { ago, longDate, n } from './adminHelpers';
-import { Empty, ErrorLine, Panel, Shell, Spinner, Stat, Td, Th, fetchRows, sqlRows, useLoader } from './studioKit';
+import { DataTable, Empty, ErrorLine, Panel, Shell, Spinner, Stat, fetchRows, sqlRows, useLoader } from './studioKit';
 
 const owner = (r) => r._username || r.username || r.user_id || '—';
 
@@ -98,39 +98,38 @@ export default function ApiKeysManager({ live, notify }) {
               </div>
             }
           >
-            {!shown.length ? (
-              <Empty>{keys.length ? 'No keys match your search.' : 'No API keys yet. Create one to let an app call Loomi.'}</Empty>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead><tr><Th>Name</Th><Th>Key</Th><Th>Owner</Th><Th>Status</Th><Th right>Requests</Th><Th right>Tokens</Th><Th>Last used</Th><Th>Created</Th><Th /></tr></thead>
-                  <tbody>
-                    {shown.map((k) => (
-                      <tr key={k.id} className="hover:bg-[#f8f9fa] dark:hover:bg-[#1a1a1a]">
-                        <Td className="font-semibold text-[#18181b] dark:text-[#ededed]"><span className="inline-flex items-center gap-1.5"><KeyRound size={12} className="text-[#d97736]" />{k.name}</span></Td>
-                        <Td className="font-mono text-[#a1a1aa] dark:text-[#52525b] dark:text-[#a1a1aa]">{k.key_prefix}…</Td>
-                        <Td className="text-[#3f3f46] dark:text-[#d4d4d8]">{owner(k)}</Td>
-                        <Td>
-                          <span className={`inline-flex items-center gap-1.5 font-medium ${k.is_active ? 'text-[#d97736]' : 'text-[#dc2626] dark:text-[#fca5a5]'}`}>
-                            <span className={`h-1.5 w-1.5 rounded-full ${k.is_active ? 'bg-[#d97736]' : 'bg-[#ef4444]'}`} />{k.is_active ? 'Active' : 'Revoked'}
-                          </span>
-                        </Td>
-                        <Td right className="font-mono">{n(k.request_count)}</Td>
-                        <Td right className="font-mono">{n(k.token_count)}</Td>
-                        <Td className="whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]"><span title={longDate(k.last_used_at)}>{k.last_used_at ? ago(k.last_used_at, now) : 'Never'}</span></Td>
-                        <Td className="whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]"><span title={longDate(k.created_at)}>{ago(k.created_at, now)}</span></Td>
-                        <Td>
-                          <span className="flex justify-end gap-1">
-                            {!!k.is_active && <button onClick={() => setConfirm({ id: k.id, name: k.name, action: 'revoke' })} className="rounded border border-[#d4d4d8] dark:border-[#2e2e2e] px-2 py-1 text-[11px] text-[#3f3f46] dark:text-[#d4d4d8] hover:border-[#ef4444]/50 hover:text-[#dc2626] dark:text-[#fca5a5]">Revoke</button>}
-                            <button onClick={() => setConfirm({ id: k.id, name: k.name, action: 'delete' })} aria-label={`Delete ${k.name}`} className="grid h-6 w-6 place-items-center rounded text-[#71717a] dark:text-[#737373] hover:bg-[#ef4444]/15 hover:text-[#dc2626] dark:text-[#fca5a5]"><Trash2 size={13} /></button>
-                          </span>
-                        </Td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            <DataTable
+              rows={shown}
+              empty={<Empty>{keys.length ? 'No keys match your search.' : 'No API keys yet. Create one to let an app call Loomi.'}</Empty>}
+              columns={[
+                { key: 'name', label: 'Name', className: 'font-semibold text-[#18181b] dark:text-[#ededed]', render: (k) => <span className="inline-flex items-center gap-1.5"><KeyRound size={12} className="text-[#d97736]" />{k.name}</span> },
+                { key: 'key_prefix', label: 'Key', className: 'font-mono text-[#71717a] dark:text-[#a1a1aa]', render: (k) => `${k.key_prefix}…` },
+                { key: 'owner', label: 'Owner', className: 'text-[#3f3f46] dark:text-[#d4d4d8]', render: (k) => owner(k) },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  render: (k) => (
+                    <span className={`inline-flex items-center gap-1.5 font-medium ${k.is_active ? 'text-[#d97736]' : 'text-[#dc2626] dark:text-[#fca5a5]'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${k.is_active ? 'bg-[#d97736]' : 'bg-[#ef4444]'}`} />{k.is_active ? 'Active' : 'Revoked'}
+                    </span>
+                  ),
+                },
+                { key: 'request_count', label: 'Requests', right: true, className: 'font-mono', render: (k) => n(k.request_count) },
+                { key: 'token_count', label: 'Tokens', right: true, className: 'font-mono', render: (k) => n(k.token_count) },
+                { key: 'last_used_at', label: 'Last used', className: 'whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]', render: (k) => <span title={longDate(k.last_used_at)}>{k.last_used_at ? ago(k.last_used_at, now) : 'Never'}</span> },
+                { key: 'created_at', label: 'Created', className: 'whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]', render: (k) => <span title={longDate(k.created_at)}>{ago(k.created_at, now)}</span> },
+                {
+                  key: 'actions',
+                  label: '',
+                  render: (k) => (
+                    <span className="flex justify-end gap-1">
+                      {!!k.is_active && <button onClick={() => setConfirm({ id: k.id, name: k.name, action: 'revoke' })} className="rounded border border-[#d4d4d8] dark:border-[#2e2e2e] px-2 py-1 text-[11px] text-[#3f3f46] dark:text-[#d4d4d8] hover:border-[#ef4444]/50 hover:text-[#dc2626] dark:text-[#fca5a5]">Revoke</button>}
+                      <button onClick={() => setConfirm({ id: k.id, name: k.name, action: 'delete' })} aria-label={`Delete ${k.name}`} className="grid h-6 w-6 place-items-center rounded text-[#71717a] dark:text-[#737373] hover:bg-[#ef4444]/15 hover:text-[#dc2626] dark:text-[#fca5a5]"><Trash2 size={13} /></button>
+                    </span>
+                  ),
+                },
+              ]}
+            />
           </Panel>
         </div>
       )}

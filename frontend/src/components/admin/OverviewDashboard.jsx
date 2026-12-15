@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import { ago, compact, duration, n } from './adminHelpers';
-import { BarChart, ErrorLine, Panel, Shell, Spinner, Stat, Td, Th, dayList, sqlRows, useLoader } from './studioKit';
+import { BarChart, DataTable, ErrorLine, Panel, Shell, Spinner, Stat, dayList, sqlRows, useLoader } from './studioKit';
 
 const DAYS = 14;
 
@@ -60,14 +60,17 @@ export default function OverviewDashboard({ live, onNavigate }) {
 
           <div className="grid gap-4 lg:grid-cols-3">
             <Panel title="Models" className="lg:col-span-1">
-              <table className="w-full text-left font-mono text-xs">
-                <thead><tr><Th>Model</Th><Th right>Runs</Th><Th right>Tokens</Th><Th right>Avg</Th></tr></thead>
-                <tbody>
-                  {data.models.map((m) => (
-                    <tr key={m.model}><Td className="text-[#18181b] dark:text-[#ededed]">{m.model || '—'}</Td><Td right>{n(m.runs)}</Td><Td right>{compact(m.tokens)}</Td><Td right>{m.avg_s == null ? '—' : duration(m.avg_s)}</Td></tr>
-                  ))}
-                </tbody>
-              </table>
+              <DataTable
+                mono
+                rows={data.models}
+                rowKey={(m, i) => m.model || i}
+                columns={[
+                  { key: 'model', label: 'Model', className: 'text-[#18181b] dark:text-[#ededed]', render: (m) => m.model || '—' },
+                  { key: 'runs', label: 'Runs', right: true, render: (m) => n(m.runs) },
+                  { key: 'tokens', label: 'Tokens', right: true, render: (m) => compact(m.tokens) },
+                  { key: 'avg_s', label: 'Avg', right: true, render: (m) => (m.avg_s == null ? '—' : duration(m.avg_s)) },
+                ]}
+              />
             </Panel>
 
             <Panel title="Slowest requests" right={<button onClick={() => onNavigate('perf')} className="inline-flex items-center gap-1 text-[11px] text-[#d97736] hover:underline">Query performance <ArrowRight size={11} /></button>}>

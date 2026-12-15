@@ -2,6 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { AUTO_MS } from './adminHelpers';
 
+/* ---------- shared Studio design tokens ---------- */
+export const T = {
+  panel: 'bg-[#f8f9fa] dark:bg-[#171717]',
+  base: 'bg-white dark:bg-[#121212]',
+  line: 'border-[#e4e4e7] dark:border-[#262626]',
+  field: 'border border-[#d4d4d8] bg-white dark:border-[#2e2e2e] dark:bg-[#1c1c1c]',
+  fieldHover: 'hover:border-[#a1a1aa] dark:hover:border-[#404040]',
+  ink: 'text-[#18181b] dark:text-[#ededed]',
+  soft: 'text-[#3f3f46] dark:text-[#d4d4d8]',
+  muted: 'text-[#71717a] dark:text-[#8f8f8f]',
+  hover: 'hover:bg-[#ececee] dark:hover:bg-[#232323]',
+  selected: 'bg-[#e4e4e7] dark:bg-[#262626]',
+  accent: 'text-[#c26327] dark:text-[#e8883f]',
+  focus: 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#d97736]',
+};
+export const BTN = `inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition ${T.field} ${T.fieldHover} ${T.soft} ${T.focus} disabled:cursor-not-allowed disabled:opacity-40`;
+export const ICON_BTN = `grid h-8 w-8 place-items-center rounded-md transition ${T.field} ${T.fieldHover} ${T.muted} ${T.focus} hover:text-[#18181b] dark:hover:text-white`;
+export const KBD = 'rounded border border-[#d4d4d8] bg-white px-1 font-mono text-[10px] leading-4 text-[#71717a] dark:border-[#333] dark:bg-[#1c1c1c] dark:text-[#8f8f8f]';
+
 /* ---------- data helpers (use only endpoints the Studio already has) ---------- */
 export async function sqlRows(sql) {
   const res = await fetch('/api/admin/sql', {
@@ -63,7 +82,7 @@ export const Shell = ({ title, subtitle, actions, loading, onReload, children })
       <div className="flex items-center gap-2">
         {actions}
         {onReload && (
-          <button onClick={onReload} title="Refresh" className="grid h-7 w-7 place-items-center rounded-md border border-[#d4d4d8] dark:border-[#2e2e2e] bg-white dark:bg-[#1f1f1f] text-[#a1a1aa] dark:text-[#52525b] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-white">
+          <button onClick={onReload} title="Refresh" className="grid h-7 w-7 place-items-center rounded-md border border-[#d4d4d8] dark:border-[#2e2e2e] bg-white dark:bg-[#1f1f1f] text-[#71717a] dark:text-[#a1a1aa] hover:text-[#18181b] dark:hover:text-white">
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
           </button>
         )}
@@ -122,4 +141,36 @@ export const ErrorLine = ({ children }) => children ? <div className="border-b b
 export const Empty = ({ children }) => <p className="px-4 py-10 text-center text-xs text-[#71717a] dark:text-[#737373]">{children}</p>;
 export const Th = ({ children, right }) => <th className={`whitespace-nowrap border-b border-[#e4e4e7] dark:border-[#262626] px-3 py-2 text-[11px] font-medium text-[#71717a] dark:text-[#8f8f8f] ${right ? 'text-right' : ''}`}>{children}</th>;
 export const Td = ({ children, right, className = '' }) => <td className={`border-b border-[#f0f0f2] dark:border-[#202020] px-3 py-2 ${right ? 'text-right tabular-nums' : ''} ${className}`}>{children}</td>;
+
+/* Common table wrapper for admin panels.
+   columns: [{ key, label, right?, className?, render?: (row, idx) => ReactNode }] */
+export function DataTable({ columns, rows, rowKey, empty, mono = false, onRowClick, className = '' }) {
+  if (!rows?.length) return empty || <Empty>No records found.</Empty>;
+  return (
+    <div className={`overflow-x-auto ${className}`}>
+      <table className={`w-full text-left text-xs ${mono ? 'font-mono' : ''}`}>
+        <thead>
+          <tr>
+            {columns.map((c) => <Th key={c.key} right={c.right}>{c.label}</Th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr
+              key={rowKey ? rowKey(r, i) : (r.id ?? i)}
+              onClick={onRowClick ? () => onRowClick(r, i) : undefined}
+              className={`hover:bg-[#f8f9fa] dark:hover:bg-[#1a1a1a] ${onRowClick ? 'cursor-pointer' : ''}`}
+            >
+              {columns.map((c) => (
+                <Td key={c.key} right={c.right} className={c.className || ''}>
+                  {c.render ? c.render(r, i) : (r[c.key] ?? '—')}
+                </Td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 export const dayList = (count) => Array.from({ length: count }, (_, i) => new Date(Date.now() - (count - 1 - i) * 864e5).toISOString().slice(0, 10));

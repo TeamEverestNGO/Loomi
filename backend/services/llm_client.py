@@ -270,8 +270,10 @@ def build_system_prompt(skill_prompt: str, knowledge: str, has_doc: bool, has_we
         )
     if has_mcp:
         parts.append(
-            "You have connected MCP tools (e.g. Zoho, Notion, custom servers). Call them when helpful to read, "
-            "search, or write external records, and report the exact tool results concisely."
+            "You have connected MCP tools (e.g. Zoho, Notion, Airtable, Canva, custom servers). Call them when helpful to read, "
+            "search, or write external records, and report the exact tool results concisely. "
+            "IMPORTANT: Keep invoking tool calls directly until the entire task is finished. Never stop to write a narration "
+            "like 'Now let me...' or 'Next I will...' without attaching the actual tool call—only reply with plain text once all tool work is done."
         )
     return "\n\n".join(parts)
 
@@ -1005,9 +1007,10 @@ def _run_ollama_chat(
     session_design_ids: set[str] = set()
     seen_calls: dict[str, str] = {}
     did_run_tools = False
-    ctx_size = 65536 if (dispatch or sum(len(str(m.get("content") or "")) for m in messages) > 6000) else 16384
+    narration_nudges = 0
+    ctx_size = 131072 if (dispatch or sum(len(str(m.get("content") or "")) for m in messages) > 6000) else 16384
     req_timeout = 300 if tools else 120
-    for _ in range(_MAX_TOOL_ROUNDS):
+    for round_idx in range(_MAX_TOOL_ROUNDS):
         payload = {
             "model": chosen,
             "stream": False,
@@ -1057,6 +1060,26 @@ def _run_ollama_chat(
             continue
         text_out = (msg.get("content") or "").strip()
         if text_out:
+            low_out = text_out.lower()
+            looks_like_narration = (
+                did_run_tools
+                and active_tools
+                and narration_nudges < 2
+                and round_idx < _MAX_TOOL_ROUNDS - 1
+                and len(text_out) < 320
+                and any(
+                    p in low_out
+                    for p in ("now let me", "let me now", "next, let me", "next let me", "let me get ", "let me fetch ", "let me check ", "let me inspect ", "i will now ", "now i will ")
+                )
+            )
+            if looks_like_narration:
+                narration_nudges += 1
+                messages.append({"role": "assistant", "content": text_out})
+                messages.append({
+                    "role": "user",
+                    "content": "Do not narrate—actually invoke the next tool call now to continue and complete the task.",
+                })
+                continue
             return text_out, in_tok, out_tok
         break
     if did_run_tools:
@@ -1142,6 +1165,17 @@ def apply_user_prompt(
             connectors = db.get_mcp_connectors_by_ids(
                 canva_ids[:1], user["id"], is_admin=bool(user.get("role") == "admin")
             ) or []
+
+    # Airtable 10k-record batch donor sync skill: deterministic paginated API pipeline.
+    from backend.services import airtable_batch_skill as airtable_sync
+
+    if airtable_sync.is_airtable_skill(cfg):
+        airtable_res = airtable_sync.handle_message(
+            user_prompt, history, cfg, user, connectors, chat_id, progress_id=progress_id
+        )
+        if airtable_res is not None:
+            reply_text, airtable_sources = airtable_res
+            return reply_text, 0, 0, display_name, airtable_sources
 
     # Certificates: deterministic pipeline (1 small model call + a fixed Canva sequence) instead of the tool loop.
     if (is_cert or pending_cert) and connectors:

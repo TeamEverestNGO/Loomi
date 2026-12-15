@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { compact, duration, n, shortDate } from './adminHelpers';
-import { Empty, ErrorLine, Panel, Shell, Spinner, Stat, Td, Th, sqlRows, useLoader } from './studioKit';
+import { DataTable, Empty, ErrorLine, Panel, Shell, Spinner, Stat, sqlRows, useLoader } from './studioKit';
 
 const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : null);
 
@@ -32,50 +32,63 @@ export default function QueryPerformance({ live, history }) {
           </div>
 
           <Panel title="By model">
-            {!data.models.length ? <Empty>No timed extractions yet.</Empty> : (
-              <table className="w-full text-left font-mono text-xs">
-                <thead><tr><Th>Model</Th><Th right>Runs</Th><Th right>Avg</Th><Th right>Max</Th><Th right>Avg tokens</Th><Th right>Tokens/sec</Th></tr></thead>
-                <tbody>{data.models.map((m) => (
-                  <tr key={m.model}><Td className="text-[#18181b] dark:text-[#ededed]">{m.model || '—'}</Td><Td right>{n(m.runs)}</Td><Td right>{duration(m.avg_s)}</Td><Td right className="text-[#fde047]">{duration(m.max_s)}</Td><Td right>{compact(m.avg_tokens)}</Td><Td right>{m.tps ?? '—'}</Td></tr>
-                ))}</tbody>
-              </table>
-            )}
+            <DataTable
+              mono
+              rows={data.models}
+              rowKey={(m, i) => m.model || i}
+              empty={<Empty>No timed extractions yet.</Empty>}
+              columns={[
+                { key: 'model', label: 'Model', className: 'text-[#18181b] dark:text-[#ededed]', render: (m) => m.model || '—' },
+                { key: 'runs', label: 'Runs', right: true, render: (m) => n(m.runs) },
+                { key: 'avg_s', label: 'Avg', right: true, render: (m) => duration(m.avg_s) },
+                { key: 'max_s', label: 'Max', right: true, className: 'text-[#fde047]', render: (m) => duration(m.max_s) },
+                { key: 'avg_tokens', label: 'Avg tokens', right: true, render: (m) => compact(m.avg_tokens) },
+                { key: 'tps', label: 'Tokens/sec', right: true, render: (m) => m.tps ?? '—' },
+              ]}
+            />
           </Panel>
 
           <Panel title="Slowest extractions">
-            {!data.slow.length ? <Empty>No timed extractions yet.</Empty> : (
-              <table className="w-full text-left text-xs">
-                <thead><tr><Th>File</Th><Th>Model</Th><Th>Method</Th><Th right>Tokens</Th><Th>Duration</Th><Th>When</Th></tr></thead>
-                <tbody>{data.slow.map((r) => (
-                  <tr key={r.id} className="hover:bg-[#f8f9fa] dark:hover:bg-[#1a1a1a]">
-                    <Td className="max-w-[280px] truncate text-[#18181b] dark:text-[#ededed]" >{r.filename || `#${r.id}`}</Td>
-                    <Td className="font-mono text-[#a1a1aa] dark:text-[#52525b] dark:text-[#a1a1aa]">{r.model}</Td>
-                    <Td className="font-mono text-[#a1a1aa] dark:text-[#52525b] dark:text-[#a1a1aa]">{r.method}</Td>
-                    <Td right className="font-mono">{n(r.total_tokens)}</Td>
-                    <Td className="w-56">
-                      <span className="flex items-center gap-2"><span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e4e4e7] dark:bg-[#262626]"><span className="block h-full rounded-full bg-[#eab308]" style={{ width: `${(Number(r.took_seconds) / maxSlow) * 100}%` }} /></span><span className="w-14 text-right font-mono font-semibold text-[#fde047]">{duration(r.took_seconds)}</span></span>
-                    </Td>
-                    <Td className="whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]">{shortDate(r.created_at)}</Td>
-                  </tr>
-                ))}</tbody>
-              </table>
-            )}
+            <DataTable
+              rows={data.slow}
+              empty={<Empty>No timed extractions yet.</Empty>}
+              columns={[
+                { key: 'file', label: 'File', className: 'max-w-[280px] truncate text-[#18181b] dark:text-[#ededed]', render: (r) => r.filename || `#${r.id}` },
+                { key: 'model', label: 'Model', className: 'font-mono text-[#71717a] dark:text-[#a1a1aa]' },
+                { key: 'method', label: 'Method', className: 'font-mono text-[#71717a] dark:text-[#a1a1aa]' },
+                { key: 'total_tokens', label: 'Tokens', right: true, className: 'font-mono', render: (r) => n(r.total_tokens) },
+                {
+                  key: 'duration',
+                  label: 'Duration',
+                  className: 'w-56',
+                  render: (r) => (
+                    <span className="flex items-center gap-2"><span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e4e4e7] dark:bg-[#262626]"><span className="block h-full rounded-full bg-[#eab308]" style={{ width: `${(Number(r.took_seconds) / maxSlow) * 100}%` }} /></span><span className="w-14 text-right font-mono font-semibold text-[#fde047]">{duration(r.took_seconds)}</span></span>
+                  ),
+                },
+                { key: 'created_at', label: 'When', className: 'whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]', render: (r) => shortDate(r.created_at) },
+              ]}
+            />
           </Panel>
 
           <Panel title="Slowest SQL editor queries" right={<span className="text-[11px] text-[#71717a] dark:text-[#737373]">this session</span>}>
-            {!editorRuns.length ? <Empty>Run a query in the SQL editor and its timing shows up here.</Empty> : (
-              <table className="w-full text-left text-xs">
-                <thead><tr><Th>Query</Th><Th>Result</Th><Th>Time</Th><Th>Ran at</Th></tr></thead>
-                <tbody>{editorRuns.map((r, i) => (
-                  <tr key={i} className="hover:bg-[#f8f9fa] dark:hover:bg-[#1a1a1a]">
-                    <Td className="max-w-[420px] truncate font-mono text-[#3f3f46] dark:text-[#d4d4d8]"><span title={r.sql}>{r.sql.replace(/\s+/g, ' ')}</span></Td>
-                    <Td className={r.ok ? 'text-[#d97736]' : 'text-[#dc2626] dark:text-[#fca5a5]'}>{r.ok ? `${n(r.count)} ${r.kind === 'rows' ? 'rows' : 'changed'}` : 'Error'}</Td>
-                    <Td className="w-56"><span className="flex items-center gap-2"><span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e4e4e7] dark:bg-[#262626]"><span className="block h-full rounded-full bg-[#60a5fa]" style={{ width: `${(r.took_ms / maxMs) * 100}%` }} /></span><span className="w-16 text-right font-mono">{r.took_ms} ms</span></span></Td>
-                    <Td className="whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]">{new Date(r.at).toLocaleTimeString()}</Td>
-                  </tr>
-                ))}</tbody>
-              </table>
-            )}
+            <DataTable
+              rows={editorRuns}
+              rowKey={(_, i) => i}
+              empty={<Empty>Run a query in the SQL editor and its timing shows up here.</Empty>}
+              columns={[
+                { key: 'sql', label: 'Query', className: 'max-w-[420px] truncate font-mono text-[#3f3f46] dark:text-[#d4d4d8]', render: (r) => <span title={r.sql}>{r.sql.replace(/\s+/g, ' ')}</span> },
+                { key: 'res', label: 'Result', render: (r) => <span className={r.ok ? 'text-[#d97736]' : 'text-[#dc2626] dark:text-[#fca5a5]'}>{r.ok ? `${n(r.count)} ${r.kind === 'rows' ? 'rows' : 'changed'}` : 'Error'}</span> },
+                {
+                  key: 'took_ms',
+                  label: 'Time',
+                  className: 'w-56',
+                  render: (r) => (
+                    <span className="flex items-center gap-2"><span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e4e4e7] dark:bg-[#262626]"><span className="block h-full rounded-full bg-[#60a5fa]" style={{ width: `${(r.took_ms / maxMs) * 100}%` }} /></span><span className="w-16 text-right font-mono">{r.took_ms} ms</span></span>
+                  ),
+                },
+                { key: 'at', label: 'Ran at', className: 'whitespace-nowrap text-[#71717a] dark:text-[#8f8f8f]', render: (r) => new Date(r.at).toLocaleTimeString() },
+              ]}
+            />
           </Panel>
         </div>
       )}
