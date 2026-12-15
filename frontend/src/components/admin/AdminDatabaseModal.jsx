@@ -36,6 +36,11 @@ function parseRouteTab(tab) {
   return { section: 'tables', table: HIDDEN_TABLES.includes(tab) ? 'extractions' : tab || 'extractions' };
 }
 
+const PREFS_KEY = 'studio:prefs:v1';
+function loadPrefs() {
+  try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; }
+}
+
 /* A cell renders by type via AdminTableView.Cell */
 
 /* ------------------------------------------------------------------ */
