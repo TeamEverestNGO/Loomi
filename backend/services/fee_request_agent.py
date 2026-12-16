@@ -25,7 +25,7 @@ from backend.services.zoho_files import download_creator_file
 FEE_APP = "iatc-scholarship"
 FEE_REPORT = "OCR_Active_Scholar_Fee_Request_Signup_Report"
 FEE_EXTRACTION_REPORT = "OCR_Extraction_From_Report"
-FEE_EXTRACTION_FORM = os.getenv("ZOHO_FEE_EXTRACTION_FORM", "OCR_Extraction_Form")
+FEE_EXTRACTION_FORM = os.getenv("ZOHO_FEE_EXTRACTION_FORM", "OCR_Extraction_From")
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
 
