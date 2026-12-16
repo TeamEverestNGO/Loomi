@@ -1,6 +1,7 @@
 """Web UI OCR, unified message upload, and text Q&A endpoints (/api/models, /api/text-models, /api/messages, /api/ocr, /api/chat)."""
 import io
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -20,6 +21,7 @@ from backend.services.attachments import build_attachment_context, process_attac
 from backend.services.audio_engine import transcribe_bytes
 from backend.services.chat_context import build_history, build_tool_memory
 from backend.services.mcp_client import parse_mcp_ids
+from backend.services.progress import emit_progress, set_progress_result
 from backend.services.ocr_engine import (
     apply_user_prompt,
     execute_ocr_multi_upload,
@@ -98,6 +100,7 @@ def post_message(
     progress_id: Optional[str] = Form(None),
     audio_model: Optional[str] = Form(None),
     audio_language: Optional[str] = Form("auto"),
+    async_mode: bool = Form(False),
     user_and_key=Depends(require_user),
 ):
     """Process one or more uploaded attachments (optionally with a prompt) in a unified message endpoint."""
@@ -108,114 +111,137 @@ def post_message(
     tool_memory = build_tool_memory(ext) if ext else ""
 
     items = [(Path(f.filename or f"file-{i + 1}").name, f.file.read(), f.content_type or "") for i, f in enumerate(files)]
+    file_names = ", ".join(name for name, _, _ in items)[:255]
 
     def transcribe(name: str, data: bytes) -> tuple[str, int, int]:
         return transcribe_bytes(name, data, model_id=audio_model, language=audio_language)
 
     pid = (progress_id or "").strip() or f"m-{uuid.uuid4().hex[:10]}"
-    steps: list = []
-    try:
-        res = process_attachments(
-            items,
-            user_q=q,
-            text_model=text_model,
-            user=user,
-            mcp_ids=parse_mcp_ids(mcp_ids),
-            progress_id=pid,
-            transcribe=transcribe,
-            web_search=web_search,
-            history=history,
-            tool_memory=tool_memory,
-        )
-        steps = get_progress(pid).get("steps") or []
-    except HTTPException as he:
-        db.log_error(
-            "messages",
-            he.detail,
-            user_id=user.get("id") if user else None,
-            endpoint="/api/messages",
-            filename=", ".join(f.filename or "file" for f in files)[:255],
-            model=str(text_model or ocr_model or ""),
-            status_code=he.status_code,
-        )
-        raise
-    except Exception as e:
-        import traceback
-        rid = uuid.uuid4().hex[:8]
-        print(f"[messages:{rid}] {e!r}", flush=True)
-        db.log_error(
-            "messages",
-            f"{e} (ref {rid})",
-            user_id=user.get("id") if user else None,
-            endpoint="/api/messages",
-            filename=", ".join(f.filename or "file" for f in files)[:255],
-            model=str(text_model or ocr_model or ""),
-            status_code=500,
-            details=traceback.format_exc(),
-        )
-        raise HTTPException(status_code=500, detail=f"Something went wrong reading that. (ref {rid})")
-    finally:
-        finish_progress(pid)
 
-    try:
-        shown = display_model(res["used_model"] or text_model, user)
-        total = res["prompt_tokens"] + res["completion_tokens"]
-        names = ", ".join(a["name"] for a in res["attachments"])
-        meta = {
+    def _run_message_job() -> dict:
+        steps: list = []
+        try:
+            res = process_attachments(
+                items,
+                user_q=q,
+                text_model=text_model,
+                user=user,
+                mcp_ids=parse_mcp_ids(mcp_ids),
+                progress_id=pid,
+                transcribe=transcribe,
+                web_search=web_search,
+                history=history,
+                tool_memory=tool_memory,
+            )
+            steps = get_progress(pid).get("steps") or []
+        except HTTPException as he:
+            db.log_error(
+                "messages",
+                he.detail,
+                user_id=user.get("id") if user else None,
+                endpoint="/api/messages",
+                filename=file_names,
+                model=str(text_model or ""),
+                status_code=he.status_code,
+            )
+            raise
+        except Exception as e:
+            import traceback
+            rid = uuid.uuid4().hex[:8]
+            print(f"[messages:{rid}] {e!r}", flush=True)
+            db.log_error(
+                "messages",
+                f"{e} (ref {rid})",
+                user_id=user.get("id") if user else None,
+                endpoint="/api/messages",
+                filename=file_names,
+                model=str(text_model or ""),
+                status_code=500,
+                details=traceback.format_exc(),
+            )
+            raise HTTPException(status_code=500, detail=f"Something went wrong reading that. (ref {rid})")
+
+        try:
+            shown = display_model(res["used_model"] or text_model, user)
+            total = res["prompt_tokens"] + res["completion_tokens"]
+            names = ", ".join(a["name"] for a in res["attachments"])
+            meta = {
+                "kind": res["kind"],
+                "sources": res["sources"],
+                "steps": steps,
+                "attachments": res["attachments"],  # raw text stays server-side
+            }
+
+            if ext:
+                db.add_chat_message(ext["id"], "user", q or f"Attached: {names}")
+                db.add_chat_message(ext["id"], "assistant", res["text"], model=shown, sources=res["sources"], tokens=total, took=res["took"])
+                db.merge_extraction_meta(ext["id"], {"attachments": res["attachments"]})
+                ext_id = ext["id"]
+            else:
+                ext_id = db.record_extraction(
+                    user_id=user["id"],
+                    api_key_id=key["id"] if key else None,
+                    filename=names[:80] or "Conversation",
+                    model=shown,
+                    method=f"web-{res['kind']}",
+                    prompt_tokens=res["prompt_tokens"],
+                    completion_tokens=res["completion_tokens"],
+                    took_seconds=res["took"],
+                    text=res["text"],
+                    prompt=q,
+                    meta=meta,
+                )
+        except HTTPException:
+            raise
+        except Exception as e:
+            import traceback
+            rid = uuid.uuid4().hex[:8]
+            print(f"[messages:save:{rid}] {e!r}", flush=True)
+            traceback.print_exc()
+            db.log_error(
+                "messages:save",
+                f"{e} (ref {rid})",
+                user_id=user.get("id") if user else None,
+                endpoint="/api/messages",
+                filename=file_names,
+                model=str(text_model or ""),
+                status_code=500,
+                details=traceback.format_exc(),
+            )
+            raise HTTPException(status_code=500, detail=f"Failed to save result. (ref {rid})")
+        return {
+            "extraction_id": ext_id,
             "kind": res["kind"],
+            "text": res["text"],
+            "model": shown,
             "sources": res["sources"],
             "steps": steps,
-            "attachments": res["attachments"],  # raw text stays server-side
+            "took": res["took"],
+            "tokens": total,
+            "attachments": [{k: v for k, v in a.items() if k != "text"} for a in res["attachments"]],
         }
 
-        if ext:
-            db.add_chat_message(ext["id"], "user", q or f"Attached: {names}")
-            db.add_chat_message(ext["id"], "assistant", res["text"], model=shown, sources=res["sources"], tokens=total, took=res["took"])
-            db.merge_extraction_meta(ext["id"], {"attachments": res["attachments"]})
-            ext_id = ext["id"]
-        else:
-            ext_id = db.record_extraction(
-                user_id=user["id"],
-                api_key_id=key["id"] if key else None,
-                filename=names[:80] or "Conversation",
-                model=shown,
-                method=f"web-{res['kind']}",
-                prompt_tokens=res["prompt_tokens"],
-                completion_tokens=res["completion_tokens"],
-                took_seconds=res["took"],
-                text=res["text"],
-                prompt=q,
-                meta=meta,
-            )
-    except HTTPException:
-        raise
-    except Exception as e:
-        import traceback
-        rid = uuid.uuid4().hex[:8]
-        print(f"[messages:save:{rid}] {e!r}", flush=True)
-        traceback.print_exc()
-        db.log_error(
-            "messages:save",
-            f"{e} (ref {rid})",
-            user_id=user.get("id") if user else None,
-            endpoint="/api/messages",
-            filename=", ".join(f.filename or "file" for f in files)[:255],
-            model=str(text_model or ocr_model or ""),
-            status_code=500,
-            details=traceback.format_exc(),
-        )
-        raise HTTPException(status_code=500, detail=f"Failed to save result. (ref {rid})")
-    return {
-        "extraction_id": ext_id,
-        "kind": res["kind"],
-        "text": res["text"],
-        "model": shown,
-        "sources": res["sources"],
-        "steps": steps,
-        "took": res["took"],
-        "tokens": total,
-        "attachments": [{k: v for k, v in a.items() if k != "text"} for a in res["attachments"]],
-    }
+    if async_mode:
+        emit_progress(pid, f"Uploading {len(items) or 1} file(s) for extraction.")
+
+        def _bg():
+            try:
+                payload = _run_message_job()
+                set_progress_result(pid, result=payload)
+            except HTTPException as he:
+                set_progress_result(pid, error=str(he.detail or "Extraction failed"))
+            except Exception as exc:
+                set_progress_result(pid, error=str(exc))
+            finally:
+                finish_progress(pid)
+
+        threading.Thread(target=_bg, daemon=True).start()
+        return {"ok": True, "async": True, "progress_id": pid}
+
+    try:
+        return _run_message_job()
+    finally:
+        finish_progress(pid)
 
 
 def _resolve_skill_or_model(text_model: Optional[str], skill_name: Optional[str] = None) -> Optional[str]:

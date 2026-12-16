@@ -36,6 +36,19 @@ def update_last_progress(progress_id: Optional[str], message: str | dict) -> Non
         entry["steps"][-1] = message
 
 
+def set_progress_result(progress_id: Optional[str], result: Optional[dict] = None, error: Optional[str] = None) -> None:
+    """Attach final result or error to a progress entry before marking it done."""
+    if not progress_id:
+        return
+    with _progress_lock:
+        entry = _progress_store.setdefault(progress_id, {"steps": [], "done": False, "ts": time.time()})
+        entry["ts"] = time.time()
+        if result is not None:
+            entry["result"] = result
+        if error is not None:
+            entry["error"] = error
+
+
 def finish_progress(progress_id: Optional[str]) -> None:
     """Mark a progress log complete."""
     if not progress_id:
@@ -47,9 +60,14 @@ def finish_progress(progress_id: Optional[str]) -> None:
 
 
 def get_progress(progress_id: str) -> dict:
-    """Return accumulated steps and completion status for a progress_id."""
+    """Return accumulated steps, completion status, and optional result/error for a progress_id."""
     with _progress_lock:
         entry = _progress_store.get(progress_id)
         if not entry:
             return {"steps": [], "done": False}
-        return {"steps": list(entry["steps"]), "done": bool(entry["done"])}
+        out = {"steps": list(entry["steps"]), "done": bool(entry["done"])}
+        if "result" in entry:
+            out["result"] = entry["result"]
+        if "error" in entry:
+            out["error"] = entry["error"]
+        return out

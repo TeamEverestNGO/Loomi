@@ -307,3 +307,36 @@ export function startProgressPoll(prefix = 'p', onSteps) {
   };
   return { id, stop };
 }
+
+/**
+ * Submit FormData to /api/messages using async_mode=true so Cloudflare's 100s timeout
+ * never cuts off multi-page extractions, polling /api/ocr/progress/:id until done.
+ */
+export async function submitMessageWithPolling(fd, progressId, onSteps) {
+  fd.set('async_mode', 'true');
+  fd.set('progress_id', progressId);
+  const res = await fetch('/api/messages', { method: 'POST', body: fd });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || data.error || res.statusText);
+  if (!data.async) return data;
+
+  const pid = data.progress_id || progressId;
+  const deadline = Date.now() + 15 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 900));
+    try {
+      const pr = await fetch(`/api/ocr/progress/${encodeURIComponent(pid)}`);
+      if (!pr.ok) continue;
+      const pd = await pr.json().catch(() => ({}));
+      if (Array.isArray(pd.steps) && pd.steps.length) onSteps?.(pd.steps);
+      if (pd.done) {
+        if (pd.error) throw new Error(pd.error);
+        if (pd.result) return pd.result;
+        throw new Error('Extraction finished without a result.');
+      }
+    } catch (err) {
+      if (err?.message && !/fetch|network/i.test(err.message)) throw err;
+    }
+  }
+  throw new Error('Extraction timed out after 15 minutes.');
+}

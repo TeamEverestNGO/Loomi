@@ -429,7 +429,7 @@ def sync_new_fee_requests(user_id: Optional[int] = None) -> dict:
 
 
 def list_fee_request_dashboard(limit: int = 500, user_id: Optional[int] = None) -> dict:
-    where = "WHERE user_id = ?" if user_id is not None else ""
+    where = "WHERE (user_id = ? OR user_id IS NULL)" if user_id is not None else ""
     args: tuple = (user_id,) if user_id is not None else ()
     with get_db() as conn:
         rows = []

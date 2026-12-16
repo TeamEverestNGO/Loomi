@@ -11,7 +11,7 @@ import { parseTableData } from '../chat/tableParser';
 import {
   DEFAULT_RATIO, clampRatio, downloadBlob, extractionTitle, focus, fullDate, isWide, jobToConversation, kindOf,
   metaLine, readRatio, recordToConversation, reducedMotion, saveRatio, shouldBeArtifact, slugify, splitMultiArtifacts,
-  startProgressPoll, titleFrom, toCsv,
+  startProgressPoll, submitMessageWithPolling, titleFrom, toCsv,
 } from '../chat/chatUtils';
 // Response views: one per kind of answer.
 import { TranscriptCard, TranscriptPanel } from '../chat/TranscriptView';
@@ -391,11 +391,10 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
       fd.append('web_search', composer?.webSearch ? 'true' : 'false');
       fd.append('audio_model', composer?.audioModel || 'large-v3-turbo');
       fd.append('audio_language', composer?.audioLang || 'auto');
-      fd.append('progress_id', progress.id);
 
-      const res = await fetch('/api/messages', { method: 'POST', body: fd });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || data.error || res.statusText);
+      const data = await submitMessageWithPolling(fd, progress.id, (steps) => {
+        setFollowUps((prev) => prev.map((m) => (m.id === aid ? { ...m, steps } : m)));
+      });
       const finalSteps = (Array.isArray(data.steps) && data.steps.length ? data.steps : null) || (await progress.stop());
 
       setFollowUps((prev) =>

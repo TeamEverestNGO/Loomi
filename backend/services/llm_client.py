@@ -398,19 +398,17 @@ def run_direct_vision(
     prompt_text = user_prompt.strip() or "Extract all visible items and fields from the image using the required format."
     emit_progress(progress_id, f"Applying {cfg['display_name']} rules.")
 
-    outputs: list[tuple[str, str]] = []
-    total_in = 0
-    total_out = 0
+    from concurrent.futures import ThreadPoolExecutor
+
     total = len(named_paths)
-    for idx, (fname, p) in enumerate(named_paths, start=1):
-        emit_progress(progress_id, f"Reading image {idx} of {total}: {fname}.")
+    emit_progress(progress_id, f"Reading {total} image(s) with {cfg['display_name']}.")
+
+    def _one_image(idx_pair: tuple[int, tuple[str, Path]]) -> tuple[int, str, Optional[str], int, int]:
+        idx, (fname, p) = idx_pair
         t_img = time.time()
         res = call_ollama_vision_batch([p], sys_prompt, f"Source image: {fname}\n{prompt_text}", chosen)
         if not res:
-            if total == 1:
-                return None
-            emit_progress(progress_id, f"Skipped unreadable image: {fname}.")
-            continue
+            return idx, fname, None, 0, 0
         txt, i_tok, o_tok = res
         dt_img = time.time() - t_img
         row_cnt = max(0, len([ln for ln in txt.splitlines() if ln.strip().startswith("|")]) - 2)
@@ -418,6 +416,23 @@ def run_direct_vision(
             emit_progress(progress_id, f"Extracted {row_cnt} table row(s) from {fname} ({dt_img:.1f}s).")
         else:
             emit_progress(progress_id, f"Finished reading {fname} ({dt_img:.1f}s).")
+        return idx, fname, txt, i_tok, o_tok
+
+    if total == 1:
+        results = [_one_image((0, named_paths[0]))]
+    else:
+        with ThreadPoolExecutor(max_workers=min(3, total)) as pool:
+            results = sorted(pool.map(_one_image, enumerate(named_paths)), key=lambda x: x[0])
+
+    outputs: list[tuple[str, str]] = []
+    total_in = 0
+    total_out = 0
+    for _, fname, txt, i_tok, o_tok in results:
+        if txt is None:
+            if total == 1:
+                return None
+            emit_progress(progress_id, f"Skipped unreadable image: {fname}.")
+            continue
         outputs.append((fname, txt))
         total_in += i_tok
         total_out += o_tok

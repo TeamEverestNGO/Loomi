@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isAudioOrVideoFile as isAudioFile } from './mediaFiles';
-import { startProgressPoll } from '../components/chat/chatUtils';
+import { startProgressPoll, submitMessageWithPolling } from '../components/chat/chatUtils';
 
 const MAX_PARALLEL = 3;
 
@@ -402,11 +402,8 @@ export function useOcrQueue() {
         if (job.mcpIds?.length) fd.append('mcp_ids', JSON.stringify(job.mcpIds));
         fd.append('audio_model', job.audioModel || 'large-v3-turbo');
         fd.append('audio_language', job.audioLang || 'auto');
-        fd.append('progress_id', progress.id);
 
-        const res = await fetch('/api/messages', { method: 'POST', body: fd });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.detail || data.error || res.statusText);
+        const data = await submitMessageWithPolling(fd, progress.id, (steps) => patchRun(job.id, runId, { steps }));
         const steps = (Array.isArray(data.steps) && data.steps.length ? data.steps : null) || (await progress.stop());
 
         patchRun(job.id, runId, {

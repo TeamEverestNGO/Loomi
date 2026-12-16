@@ -102,7 +102,7 @@ def update_skilled_model(
                 """
                 UPDATE skilled_models
                 SET name = ?, base_model = ?, system_prompt = ?, knowledge_base = ?, web_search_default = ?, mcp_connector_ids = ?
-                WHERE id = ? AND user_id = ?
+                WHERE id = ? AND (user_id = ? OR user_id IS NULL)
                 """,
                 (name, base_model, system_prompt, knowledge_base, 1 if web_search_default else 0, clean_mcp, skill_id, user_id),
             )
@@ -117,5 +117,5 @@ def delete_skilled_model(skill_id: int, user_id: int, is_admin: bool = False) ->
         if is_admin:
             cur = conn.execute("DELETE FROM skilled_models WHERE id = ?", (skill_id,))
         else:
-            cur = conn.execute("DELETE FROM skilled_models WHERE id = ? AND user_id = ?", (skill_id, user_id))
+            cur = conn.execute("DELETE FROM skilled_models WHERE id = ? AND (user_id = ? OR user_id IS NULL)", (skill_id, user_id))
         return cur.rowcount > 0
