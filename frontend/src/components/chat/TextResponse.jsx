@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { MarkdownBody } from './MarkdownBody';
+import { CollegeModelCard, parseCollegeModelText } from './CollegeModelCard';
 import { focus } from './chatUtils';
 import { Pending, cx } from './responseUi';
 
@@ -129,14 +130,19 @@ export function PreviewStrip({ sources }) {
 
 export function TextResponse({ text, status, sources, emptyText = 'The model returned an empty answer.' }) {
   const running = status === 'running' || status === 'queued';
+  const collegeParsed = useMemo(() => (running ? null : parseCollegeModelText(text)), [running, text]);
   if (running && !text) return <Pending />;
   if (!text) return <p className="text-sm text-muted">{emptyText}</p>;
   return (
     <div className="space-y-3">
-      <div className="text-[15px] leading-[1.7] text-ink">
-        <MarkdownBody text={text} />
-        {running && <span className="cx-caret" />}
-      </div>
+      {collegeParsed ? (
+        <CollegeModelCard parsed={collegeParsed} />
+      ) : (
+        <div className="text-[15px] leading-[1.7] text-ink">
+          <MarkdownBody text={text} />
+          {running && <span className="cx-caret" />}
+        </div>
+      )}
       {!running && <PreviewStrip sources={sources} />}
       {!running && sources?.length > 0 && <SourceChips sources={sources} />}
     </div>

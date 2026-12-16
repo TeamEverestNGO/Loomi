@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Code2, FileText, Key, RefreshCw } from 'lucide-react';
-import Modal, { ModalBody, ModalFooter } from '../ui/Modal';
-import { Button, IconButton, Tabs } from '../ui/kit';
+import { AlertTriangle, ArrowLeft, Code2, FileText, Key, LayoutDashboard, RefreshCw } from 'lucide-react';
+import PageNavbar from '../ui/PageNavbar';
+import { IconButton, Tabs } from '../ui/kit';
 import { dayGroup, ownedBy, pickText } from './apiKeyHelpers';
 import { copyToClipboard } from '../../lib/clipboard';
+import ApiDashboardTab from './ApiDashboardTab';
 import CodeSamplesTab from './CodeSamplesTab';
 import { ExtractionHistoryDetail, ExtractionHistoryList } from './ExtractionHistoryTab';
 import KeysTab from './KeysTab';
 
-export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
+export default function ApiKeysModal({ open = true, onClose, onBack, notify, user, apiBase }) {
   const base = (apiBase || (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8090')).replace(/\/$/, '');
 
   const [keys, setKeys] = useState(null);
@@ -45,7 +46,11 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
 
   const fetchKeysAndStats = useCallback(async () => {
     try {
-      const [kRes, sRes, skRes] = await Promise.all([fetch('/api/keys'), fetch('/api/stats'), fetch('/api/skills')]);
+      const [kRes, sRes, skRes] = await Promise.all([
+        fetch('/api/keys', { cache: 'no-store' }),
+        fetch('/api/stats', { cache: 'no-store' }),
+        fetch('/api/skills', { cache: 'no-store' }),
+      ]);
       if (kRes.ok) setKeys(await kRes.json());
       else { setKeys((k) => k ?? []); setLoadError(true); }
       if (sRes.ok) setStats(await sRes.json());
@@ -59,23 +64,30 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
     }
   }, []);
 
-  const fetchHistory = useCallback(async () => {
+  const [histLimit, setHistLimit] = useState(500);
+  const [histPage, setHistPage] = useState(0);
+  const fetchHistory = useCallback(async (lim = histLimit) => {
     try {
-      const res = await fetch('/api/extractions?limit=25');
+      const res = await fetch(`/api/extractions?limit=${lim}&source=api`, { cache: 'no-store' });
       if (res.ok) setHistory(await res.json());
       else { setHistory((h) => h ?? []); setLoadError(true); }
     } catch {
       setHistory((h) => h ?? []);
       setLoadError(true);
     }
-  }, []);
+  }, [histLimit]);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (manual = false) => {
     setLoadingList(true);
     setLoadError(false);
+    const t0 = Date.now();
     await Promise.all([fetchKeysAndStats(), fetchHistory()]);
+    if (manual) {
+      await new Promise((r) => setTimeout(r, Math.max(0, 320 - (Date.now() - t0))));
+      notify?.('Refreshed');
+    }
     setLoadingList(false);
-  }, [fetchKeysAndStats, fetchHistory]);
+  }, [fetchKeysAndStats, fetchHistory, notify]);
 
   useEffect(() => {
     if (open) {
@@ -118,14 +130,15 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
+  const closeFn = onBack || onClose || (() => {});
   const requestClose = useCallback(() => {
     if (newlyCreatedKey && !keyCopied && !closeWarn) {
       setCloseWarn(true);
       setActiveTab('keys');
       return;
     }
-    onClose();
-  }, [newlyCreatedKey, keyCopied, closeWarn, onClose]);
+    closeFn();
+  }, [newlyCreatedKey, keyCopied, closeWarn, closeFn]);
 
   const handleEscape = useCallback(() => {
     if (editingKeyId != null) setEditingKeyId(null);
@@ -134,11 +147,16 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
     else requestClose();
   }, [editingKeyId, confirmRevokeId, selectedId, requestClose]);
 
+  const [histKeyFilter, setHistKeyFilter] = useState('all');
+
   const visibleHistory = useMemo(() => {
     const q = histSearch.trim().toLowerCase();
-    if (!q) return mine;
-    return mine.filter((h) => `${h.id} ${h.filename} ${h.model}`.toLowerCase().includes(q));
-  }, [mine, histSearch]);
+    return mine.filter((h) => {
+      if (histKeyFilter !== 'all' && String(h.api_key_id || '') !== histKeyFilter) return false;
+      if (!q) return true;
+      return `${h.id} ${h.filename} ${h.model} ${h.api_key_name || ''}`.toLowerCase().includes(q);
+    });
+  }, [mine, histSearch, histKeyFilter]);
 
   const detailIndex = visibleHistory.findIndex((h) => h.id === selectedId);
   const stepDetail = useCallback((d) => {
@@ -245,16 +263,28 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
     return q ? sortedKeys.filter((k) => `${k.name} ${k.key_prefix}`.toLowerCase().includes(q)) : sortedKeys;
   }, [sortedKeys, keySearch]);
   const maxHistTokens = useMemo(() => Math.max(1, ...visibleHistory.map((h) => Number(h.total_tokens) || 0)), [visibleHistory]);
+  useEffect(() => {
+    setHistPage(0);
+  }, [histSearch, histKeyFilter]);
+
+  const pageSize = 25;
+  const totalPages = Math.max(1, Math.ceil(visibleHistory.length / pageSize));
+  const safePage = Math.min(histPage, totalPages - 1);
+  const pagedHistory = useMemo(
+    () => visibleHistory.slice(safePage * pageSize, (safePage + 1) * pageSize),
+    [visibleHistory, safePage]
+  );
+
   const groups = useMemo(() => {
     const out = [];
-    visibleHistory.forEach((r) => {
+    pagedHistory.forEach((r) => {
       const g = dayGroup(r.created_at);
       const last = out[out.length - 1];
       if (last && last.label === g) last.items.push(r);
       else out.push({ label: g, items: [r] });
     });
     return out;
-  }, [visibleHistory]);
+  }, [pagedHistory]);
 
   const selectedSkill = useMemo(
     () => (codeModel.startsWith('skill:') ? skills.find((s) => `skill:${s.id}` === codeModel) || null : null),
@@ -276,40 +306,52 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
 
   const inDetail = activeTab === 'history' && selectedId != null;
   const tabs = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'history', label: 'Extractions', icon: FileText, count: history ? mine.length : undefined },
     { id: 'keys', label: 'API keys', icon: Key, count: keys ? keys.length : undefined },
     { id: 'code', label: 'Code integration', icon: Code2 },
-    { id: 'history', label: 'My extractions', icon: FileText, count: history ? mine.length : undefined },
   ];
   const footerNote = activeTab === 'keys'
     ? (keys ? `${keys.length} active key${keys.length === 1 ? '' : 's'}` : 'Loading keys…')
     : activeTab === 'code' ? endpoint : (history ? `${mine.length} extraction${mine.length === 1 ? '' : 's'}` : 'Loading…');
 
+  if (!open) return null;
+
   return (
-    <Modal
-      open={open}
-      onClose={requestClose}
-      onEscape={handleEscape}
-      initialFocusRef={nameInputRef}
-      size="lg"
-      title="Chandra 2 Developer API"
-      description="Create keys and connect other apps. Sign-in is handled by Authentik."
-      icon={Key}
-      actions={(
-        <IconButton label="Refresh" onClick={refreshAll} className="h-8 w-8">
-          <RefreshCw size={14} className={loadingList ? 'animate-spin' : ''} />
-        </IconButton>
-      )}>
-      <Tabs
-        tabs={tabs}
-        value={activeTab}
-        label="API keys sections"
-        onChange={(id) => {
-          setActiveTab(id);
-          if (id !== 'history') setSelectedId(null);
-        }}
+    <div className="hv-sidebar !border-r-0 flex min-h-0 flex-1 flex-col overflow-y-auto" ref={bodyRef}>
+      <PageNavbar
+        top={
+          <button
+            type="button"
+            onClick={requestClose}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-muted transition hover:bg-sunk hover:text-ink"
+          >
+            <ArrowLeft size={13} /> Back to Loomi
+          </button>
+        }
+        icon={Key}
+        iconTone="accent"
+        title="Developer API"
+        subtitle="API Keys → /v1/ocr → Extraction Activity"
+        actions={
+          <IconButton label="Refresh" onClick={() => refreshAll(true)} className="h-8 w-8">
+            <RefreshCw size={14} className={loadingList ? 'animate-spin' : ''} />
+          </IconButton>
+        }
+        tabs={
+          <Tabs
+            tabs={tabs}
+            value={activeTab}
+            label="API keys sections"
+            onChange={(id) => {
+              setActiveTab(id);
+              if (id !== 'history') setSelectedId(null);
+            }}
+          />
+        }
       />
 
-      <ModalBody scrollRef={bodyRef}>
+      <div className="mx-auto w-full max-w-5xl flex-1 space-y-5 px-4 py-6 sm:px-6">
         {loadError && (
           <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger/10 px-4 py-2.5 text-xs">
             <span className="flex items-center gap-2 font-semibold text-danger"><AlertTriangle size={14} />Some data could not be loaded.</span>
@@ -317,12 +359,25 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
           </div>
         )}
 
+        {activeTab === 'dashboard' && !inDetail && (
+          <ApiDashboardTab
+            stats={stats}
+            keyList={keyList}
+            mine={mine}
+            onOpenTable={() => setActiveTab('history')}
+            onSelectExtraction={(id) => {
+              setActiveTab('history');
+              setSelectedId(id);
+            }}
+          />
+        )}
+
         {activeTab === 'keys' && (
           <KeysTab
             keys={keys} keyList={keyList} visibleKeys={visibleKeys} maxTokens={maxTokens}
             nameInputRef={nameInputRef} keyName={keyName} setKeyName={setKeyName} creating={creating} handleCreateKey={handleCreateKey}
             newlyCreatedKey={newlyCreatedKey} setNewlyCreatedKey={setNewlyCreatedKey} copiedId={copiedId} copy={copy}
-            keyCopied={keyCopied} closeWarn={closeWarn} onClose={onClose} setActiveTab={setActiveTab}
+            keyCopied={keyCopied} closeWarn={closeWarn} onClose={closeFn} setActiveTab={setActiveTab}
             keySearch={keySearch} setKeySearch={setKeySearch} confirmRevokeId={confirmRevokeId} setConfirmRevokeId={setConfirmRevokeId}
             handleDeleteKey={handleDeleteKey} editingKeyId={editingKeyId} setEditingKeyId={setEditingKeyId}
             editingKeyName={editingKeyName} setEditingKeyName={setEditingKeyName} savingEdit={savingEdit} handleRenameKey={handleRenameKey}
@@ -340,7 +395,15 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
         {activeTab === 'history' && !inDetail && (
           <ExtractionHistoryList
             stats={stats} keyList={keyList} history={history} mine={mine} visibleHistory={visibleHistory}
-            groups={groups} maxHistTokens={maxHistTokens} histSearch={histSearch} setHistSearch={setHistSearch} setSelectedId={setSelectedId}
+            groups={groups} maxHistTokens={maxHistTokens} histSearch={histSearch} setHistSearch={setHistSearch}
+            histKeyFilter={histKeyFilter} setHistKeyFilter={setHistKeyFilter} setSelectedId={setSelectedId}
+            page={safePage} totalPages={totalPages} pageSize={pageSize} setPage={setHistPage}
+            canLoadMore={(history?.length || 0) >= histLimit}
+            onLoadMore={() => {
+              const next = histLimit + 500;
+              setHistLimit(next);
+              fetchHistory(next);
+            }}
           />
         )}
 
@@ -351,11 +414,7 @@ export default function ApiKeysModal({ open, onClose, notify, user, apiBase }) {
             copiedId={copiedId} copy={copy} downloadText={downloadText}
           />
         )}
-      </ModalBody>
-
-      <ModalFooter note={<span className="font-mono text-[11px]">{footerNote}</span>}>
-        <Button variant="primary" size="sm" onClick={requestClose}>Done</Button>
-      </ModalFooter>
-    </Modal>
+      </div>
+    </div>
   );
 }

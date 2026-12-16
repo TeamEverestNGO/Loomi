@@ -19,10 +19,11 @@ app = FastAPI(title="Chandra OCR 2 Intelligence Platform")
 @app.on_event("startup")
 def _startup_resume_jobs():
     try:
-        from backend.services.college_workdrive import resume_pending_college_jobs
+        from backend.services.college_workdrive import resume_pending_college_jobs, start_workdrive_watcher
         n = resume_pending_college_jobs()
         if n:
             print(f"[startup] Resumed {n} pending College Model extraction job(s)")
+        start_workdrive_watcher()
     except Exception as exc:
         print(f"[startup] College Model resume skipped: {exc}")
 

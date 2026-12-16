@@ -135,7 +135,7 @@ export default function HomeVisitDashboard({ notify, initialPipeline = 'home-vis
   } else if (pipeline === 'fee-request') {
     content = <FeeRequestAgentPanel key={pipeline} tab={tab} setTab={setTab} notify={notify} />;
   } else if (pipeline === 'college-model') {
-    content = <CollegeModelPanel key={pipeline} pipeline={active} tab={tab} setTab={setTab} notify={notify} />;
+    content = <CollegeModelPanel key={pipeline} pipeline={active} tab={tab} setTab={setTab} notify={notify} onPipelineUpdated={loadPipelines} />;
   } else if (pipeline !== 'home-visit' && active) {
     content = <CustomPipelinePanel key={pipeline} pipeline={active} tab={tab} setTab={setTab} notify={notify} />;
   } else if (pipeline !== 'home-visit') {

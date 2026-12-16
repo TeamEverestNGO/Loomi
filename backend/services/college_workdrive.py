@@ -17,7 +17,7 @@ from backend.services.image_prep import expand_upload_paths
 from backend.services.llm_client import call_ollama_vision_batch, resolve_prompt_target, run_direct_vision
 
 DEFAULT_WORKDRIVE_FOLDER_URL = (
-    "https://workdrive.teameverest.ngo/folder/pmev9f7b783699da243bb8014767bc6a212c0?layout=list"
+    "https://workdrive.teameverest.ngo/folder/8vaxica96ba92fb484f57bf1dbece04424bf6"
 )
 DOWNLOAD_DIR = Path(os.getenv("COLLEGE_DOWNLOAD_DIR", "data/college_workdrive"))
 _FOLDER_ID_RE = re.compile(r"/(?:folder|external)/([A-Za-z0-9_-]+)")
@@ -34,6 +34,36 @@ def parse_workdrive_folder(url: str) -> tuple[str, bool]:
     folder_id = m.group(1) if m else raw.split("?")[0].rstrip("/").split("/")[-1]
     is_external = "/external/" in raw
     return folder_id, is_external
+
+
+def get_college_workdrive_folder_url() -> str:
+    """Read the saved College Model WorkDrive folder URL from zoho_pipelines, falling back to default."""
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT source_report FROM zoho_pipelines WHERE slug = 'college-model' LIMIT 1"
+            ).fetchone()
+            if row and (row["source_report"] or "").strip():
+                return row["source_report"].strip()
+    except Exception:
+        pass
+    return DEFAULT_WORKDRIVE_FOLDER_URL
+
+
+def save_college_workdrive_folder_url(folder_url: str) -> dict[str, str]:
+    """Validate and persist the College Model WorkDrive folder URL in zoho_pipelines."""
+    cleaned = (folder_url or "").strip()
+    if not cleaned:
+        raise ValueError("WorkDrive folder URL is required")
+    folder_id, _ = parse_workdrive_folder(cleaned)
+    if not folder_id:
+        raise ValueError("Could not parse WorkDrive folder ID from URL")
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE zoho_pipelines SET source_report = ?, updated_at = CURRENT_TIMESTAMP WHERE slug = 'college-model'",
+            (cleaned,),
+        )
+    return {"folder_url": cleaned, "folder_id": folder_id}
 
 
 def _workdrive_access_token() -> str:
@@ -232,7 +262,7 @@ def _deep_merge(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
 _PAGE_PROMPTS = [
     (
         "Extract ONLY Page 1 (Student Interview) as valid JSON:\n"
-        '{"token_number":str|null,"applicant_id":str|null,"student_name":str|null,"interviewer_name":str|null,'
+        '{"token_number":str|null,"applicant_id":str|null,"student_name":str|null,"college_name":str|null,"course_name":str|null,"interviewer_name":str|null,'
         '"student_interview":{"career_goals":str|null,"strengths":str|null,"weaknesses":str|null,'
         '"extracurricular_activities":str|null,"won_prizes_in_school":str|null,'
         '"part_time_job_past_3_years":"Yes"|"No"|null,"part_time_jobs_count":str|null,'
@@ -282,12 +312,20 @@ _PAGE_PROMPTS = [
 def _extract_pages_parallel(image_paths: list[tuple[str, Path]], skill: dict[str, Any]) -> str:
     chosen = resolve_prompt_target(skill["base_model"] or "qwen3.6:35b", False, None)["chosen"]
     sys_prompt = "You are an expert OCR specialist for Team Everest College Model forms. Return ONLY valid JSON, no markdown or extra text."
-    use_per_page = len(image_paths) == 6
+    full_prompt = skill["system_prompt"]
 
     def _one(idx_item: tuple[int, tuple[str, Path]]) -> tuple[int, str]:
         idx, (page_name, img_path) = idx_item
-        prompt = _PAGE_PROMPTS[idx] if use_per_page else skill["system_prompt"]
-        res = call_ollama_vision_batch([img_path], sys_prompt, f"Source image: {page_name}\n{prompt}", chosen)
+        prompt = (
+            f"Source image: {page_name}\n"
+            "Pages may be uploaded in any order. Extract EVERY field, checkbox, and table row visible on THIS page image "
+            "into the matching keys of the schema below, and set fields from other pages to null / []:\n"
+            "- Note: If '2B - Sibling Data' is on this page, extract it into family_background.sibling_data.\n"
+            "- Note: If 'health issues' or 'Phone Model' is on this page, extract them into income_details.has_health_issues / income_details.student_phone_model.\n"
+            "- Note: If '15 Km' Sunday training is on this page, extract it into student_interview.attend_training_15km_sunday.\n\n"
+            f"{full_prompt}"
+        )
+        res = call_ollama_vision_batch([img_path], sys_prompt, prompt, chosen)
         return idx, (res[0] if res else "")
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -346,11 +384,16 @@ def extract_college_pdf(
         if not parsed:
             raise RuntimeError("Model returned non-JSON output for College Model extraction.")
 
+        from backend.services.college_zoho_sync import normalize_applicant_id
+
         applicant_id = str(parsed.get("applicant_id") or "").strip()
         if not applicant_id:
             stem = Path(fname).stem
             if "TEMP-" in stem.upper():
                 applicant_id = stem
+        applicant_id = normalize_applicant_id(applicant_id)
+        if applicant_id:
+            parsed["applicant_id"] = applicant_id
         token_number = str(parsed.get("token_number") or "").strip()
         student_name = str(parsed.get("student_name") or "").strip()
         interviewer_name = str(parsed.get("interviewer_name") or "").strip()
@@ -360,8 +403,8 @@ def extract_college_pdf(
         vf = parsed.get("volunteer_feedback") or {}
 
         family_type = str(fb.get("family_type") or "").strip()
-        college_name = str(inc.get("college_name_and_city") or inc.get("planning_to_join_details") or "").strip()
-        course_name = str(inc.get("course_name") or "").strip()
+        college_name = str(parsed.get("college_name") or inc.get("college_name_and_city") or inc.get("planning_to_join_details") or "").strip()
+        course_name = str(parsed.get("course_name") or inc.get("course_name") or "").strip()
         recommend_student = str(fin.get("will_recommend") or vf.get("recommend_student") or "").strip()
 
         with get_db() as conn:
@@ -389,6 +432,14 @@ def extract_college_pdf(
                 ),
             )
             row = dict(conn.execute("SELECT * FROM college_extractions WHERE id = ?", (row_id,)).fetchone())
+        if applicant_id:
+            try:
+                from backend.services.college_zoho_sync import push_college_to_zoho
+
+                zoho_res = push_college_to_zoho(row_id)
+                row["zoho_sync_status"] = json.dumps(zoho_res.get("zoho_sync_status") or {}, ensure_ascii=False)
+            except Exception as zerr:
+                db.log_error("college_model_zoho", str(zerr), details=f"row_id={row_id} applicant_id={applicant_id}")
         return row
     except Exception as exc:
         err = str(exc)
@@ -432,14 +483,16 @@ def _run_college_queue(jobs: list[dict[str, Any]], folder_id: str, user_id: Opti
 
 
 def sync_college_workdrive(
-    folder_url: str = DEFAULT_WORKDRIVE_FOLDER_URL,
+    folder_url: Optional[str] = None,
     *,
     user_id: Optional[int] = None,
+    skip_pending: bool = False,
 ) -> dict[str, Any]:
-    folder_id, is_external = parse_workdrive_folder(folder_url)
+    resolved_url = (folder_url or get_college_workdrive_folder_url()).strip()
+    folder_id, is_external = parse_workdrive_folder(resolved_url)
     dest_dir = DOWNLOAD_DIR / folder_id
     if is_external:
-        files = _list_and_download_external(folder_url, folder_id, dest_dir)
+        files = _list_and_download_external(resolved_url, folder_id, dest_dir)
     else:
         files = _list_oauth_pdfs(folder_id)
 
@@ -464,6 +517,9 @@ def sync_college_workdrive(
                 skipped += 1
                 continue
             if fid and fid in pending_map:
+                if skip_pending:
+                    skipped += 1
+                    continue
                 jobs.append({**item, "row_id": pending_map[fid]})
                 continue
             cur = conn.execute(
@@ -516,7 +572,7 @@ def resume_pending_college_jobs() -> int:
         )
     by_folder: dict[tuple[str, Optional[int]], list[dict[str, Any]]] = {}
     for r in rows:
-        fid = r["workdrive_folder_id"] or parse_workdrive_folder(DEFAULT_WORKDRIVE_FOLDER_URL)[0]
+        fid = r["workdrive_folder_id"] or parse_workdrive_folder(get_college_workdrive_folder_url())[0]
         key = (fid, r["user_id"])
         by_folder.setdefault(key, []).append({
             "row_id": r["id"],
@@ -549,6 +605,10 @@ def list_college_dashboard(user_id: Optional[int] = None) -> dict[str, Any]:
             d["extracted_data"] = json.loads(d.get("extracted_json") or "{}")
         except Exception:
             d["extracted_data"] = {}
+        try:
+            d["zoho_sync_status"] = json.loads(d.get("zoho_sync_status") or "{}")
+        except Exception:
+            d["zoho_sync_status"] = {}
         items.append(d)
     total = len(items)
     succeeded = sum(1 for r in items if r.get("status") == "done")
@@ -563,3 +623,78 @@ def list_college_dashboard(user_id: Optional[int] = None) -> dict[str, Any]:
         },
         "records": items,
     }
+
+
+_watcher_started = False
+
+
+def queue_single_workdrive_file(
+    file_id: str,
+    file_name: str = "",
+    folder_id: str = "",
+    user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Queue a single WorkDrive file_id (e.g. from webhook) for background download + extraction."""
+    fid = str(file_id or "").strip()
+    if not fid:
+        raise ValueError("file_id is required")
+    fname = (file_name or f"{fid}.pdf").strip()
+    if not fname.lower().endswith(".pdf"):
+        return {"ok": True, "skipped": True, "reason": "not a PDF", "file_id": fid, "file_name": fname}
+
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id, status FROM college_extractions WHERE workdrive_file_id = ? ORDER BY id DESC LIMIT 1",
+            (fid,),
+        ).fetchone()
+        if existing and existing["status"] in ("done", "queued", "extracting"):
+            return {"ok": True, "skipped": True, "status": existing["status"], "row_id": existing["id"], "file_id": fid}
+        cur = conn.execute(
+            """
+            INSERT INTO college_extractions (user_id, workdrive_folder_id, workdrive_file_id, file_name, status)
+            VALUES (?, ?, ?, ?, 'queued')
+            """,
+            (user_id, folder_id, fid, fname),
+        )
+        row_id = cur.lastrowid
+
+    dl_url = f"https://www.zohoapis.com/workdrive/api/v1/download/{fid}"
+    threading.Thread(
+        target=_run_college_queue,
+        args=([{"file_id": fid, "file_name": fname, "dl_url": dl_url, "row_id": row_id}], folder_id or "webhook", user_id),
+        daemon=True,
+    ).start()
+    return {"ok": True, "status": "queued", "row_id": row_id, "file_id": fid, "file_name": fname}
+
+
+def start_workdrive_watcher() -> None:
+    """Poll Zoho WorkDrive periodically when COLLEGE_WORKDRIVE_POLL_SECONDS > 0."""
+    global _watcher_started
+    if _watcher_started:
+        return
+    interval = int(os.getenv("COLLEGE_WORKDRIVE_POLL_SECONDS", "0") or 0)
+    if interval <= 0:
+        return
+    _watcher_started = True
+
+    def _loop() -> None:
+        import time
+
+        time.sleep(15)
+        while True:
+            try:
+                folder_url = DEFAULT_WORKDRIVE_FOLDER_URL
+                with get_db() as conn:
+                    row = conn.execute(
+                        "SELECT source_report FROM zoho_pipelines WHERE slug = 'college-model'"
+                    ).fetchone()
+                    if row and row["source_report"]:
+                        folder_url = row["source_report"]
+                res = sync_college_workdrive(folder_url, user_id=None, skip_pending=True)
+                if res.get("processed"):
+                    print(f"[workdrive:auto] Queued {res['processed']} new College Model PDF(s)", flush=True)
+            except Exception as exc:
+                print(f"[workdrive:auto] Poll skipped: {exc}", flush=True)
+            time.sleep(interval)
+
+    threading.Thread(target=_loop, name="workdrive-auto-sync", daemon=True).start()

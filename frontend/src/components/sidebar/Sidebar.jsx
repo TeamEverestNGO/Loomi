@@ -118,7 +118,7 @@ export default function Sidebar({
   const load = useCallback(async () => {
     setRefreshing(true);
     try {
-      const res = await fetch(`/api/extractions?limit=${HISTORY_LIMIT}`);
+      const res = await fetch(`/api/extractions?limit=${HISTORY_LIMIT}&source=chat`);
       if (!res.ok) throw new Error();
       const data = await res.json();
       setHistory(Array.isArray(data) ? data : []);

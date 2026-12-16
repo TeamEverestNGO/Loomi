@@ -31,10 +31,30 @@ def _skill_ref(name: str, fallback_id: int) -> str:
 
 
 def _download_workdrive_external(url: str, dest_dir: Path) -> Optional[tuple[str, bytes]]:
-    """Resolve a Zoho WorkDrive external share link to downloadable file bytes."""
+    """Resolve a Zoho WorkDrive link (external share or internal /file/<id>) to downloadable file bytes."""
     clean = (url or "").strip()
     if not clean:
         return None
+    file_m = re.search(r"/file/([A-Za-z0-9_-]+)", clean)
+    if file_m:
+        fid = file_m.group(1)
+        try:
+            from backend.services.college_workdrive import _workdrive_access_token
+
+            token = _workdrive_access_token()
+            api_dl = f"https://www.zohoapis.com/workdrive/api/v1/download/{fid}"
+            with httpx.Client(follow_redirects=True, timeout=60) as client:
+                dr = client.get(api_dl, headers={"Authorization": f"Zoho-oauthtoken {token}"})
+                dr.raise_for_status()
+                dct = (dr.headers.get("content-type") or "").lower()
+                if "text/html" not in dct and dr.content:
+                    cd = dr.headers.get("content-disposition") or ""
+                    fn_match = re.search(r'filename="?([^";]+)"?', cd)
+                    ext = ".pdf" if "pdf" in dct else (".png" if "png" in dct else ".jpg")
+                    fname = fn_match.group(1) if fn_match else f"bank_passbook{ext}"
+                    return fname, dr.content
+        except Exception:
+            pass
     with httpx.Client(follow_redirects=True, timeout=45) as client:
         r = client.get(clean)
         r.raise_for_status()

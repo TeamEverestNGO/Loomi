@@ -4,25 +4,25 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
+  ChevronLeft,
   ChevronRight,
   CornerDownLeft,
   FileText,
   FolderOpen,
-  PanelLeftClose,
-  PanelLeftOpen,
   Pin,
   PinOff,
   Plus,
   Search,
   SearchX,
   Sparkles,
-  Workflow,
   X,
 } from 'lucide-react';
 
 const STORAGE_KEY = 'loomi_zoho_sidebar_collapsed';
 const GROUPS_KEY = 'loomi_zoho_sidebar_groups';
 const PINS_KEY = 'loomi_zoho_sidebar_pins';
+
+const SIDEBAR_ID = 'extraction-sidebar';
 
 const KIND = {
   skill: {
@@ -53,6 +53,25 @@ const KIND = {
   },
 };
 
+/** Loomi mark: a small plain weave (threads passing over and under). Inherits text color. */
+function LoomMark({ size = 20, className = '' }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M3 7H9.8M14.2 7H21M3 12H4.8M9.2 12H14.8M19.2 12H21M3 17H9.8M14.2 17H21M7 3V4.8M7 9.2V14.8M7 19.2V21M12 3V9.8M12 14.2V21M17 3V4.8M17 9.2V14.8M17 19.2V21" />
+    </svg>
+  );
+}
+
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent';
 
 const readStored = (key, fallback) => {
@@ -64,17 +83,33 @@ const readStored = (key, fallback) => {
   }
 };
 
-/** State that survives reloads. Storage failures are ignored. */
+/**
+ * State that survives reloads. Storage failures are ignored.
+ *
+ * The first render always uses `fallback`, so server and client markup match
+ * (no hydration warning). The saved value is applied right after mount.
+ * `ready` turns true once that has happened.
+ */
 function useStored(key, fallback) {
-  const [value, setValue] = useState(() => readStored(key, fallback));
+  const [value, setValue] = useState(fallback);
+  const [ready, setReady] = useState(false);
+
   useEffect(() => {
+    setValue(readStored(key, fallback));
+    setReady(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  useEffect(() => {
+    if (!ready) return; // never overwrite the saved value with the fallback
     try {
       localStorage.setItem(key, JSON.stringify(value));
     } catch {
       /* private mode, quota, etc. */
     }
-  }, [key, value]);
-  return [value, setValue];
+  }, [key, value, ready]);
+
+  return [value, setValue, ready];
 }
 
 function describe(p, kind) {
@@ -138,7 +173,6 @@ function Row({ p, kind, on, pinned, q, isTopMatch, onSelect, onTogglePin }) {
         data-row
         onClick={() => onSelect(p.slug)}
         aria-current={on ? 'page' : undefined}
-        title={p.name}
         className={`flex w-full items-center gap-3 rounded-xl py-2 pl-3 pr-9 text-left ${FOCUS}`}
       >
         <span className={`grid h-8 w-8 flex-none place-items-center rounded-lg transition ${on ? k.iconOn : k.iconOff}`}>
@@ -163,7 +197,6 @@ function Row({ p, kind, on, pinned, q, isTopMatch, onSelect, onTogglePin }) {
       ) : (
         <button
           onClick={() => onTogglePin(p.slug)}
-          title={pinned ? 'Unpin' : 'Pin to top'}
           aria-label={`${pinned ? 'Unpin' : 'Pin'} ${p.name}`}
           className={`absolute right-2 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded-md text-muted opacity-0 transition hover:bg-surface hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 ${FOCUS}`}
         >
@@ -177,7 +210,7 @@ function Row({ p, kind, on, pinned, q, isTopMatch, onSelect, onTogglePin }) {
 function Section({ title, blurb, count, open, onToggle, action, children }) {
   return (
     <section aria-label={title}>
-      <div className="sticky top-0 z-10 flex items-center gap-2 bg-surface px-1 pb-1.5 pt-3">
+      <div className="flex items-center gap-2 px-1 pb-1.5 pt-3">
         <button onClick={onToggle} aria-expanded={open} className={`group flex min-w-0 flex-1 items-start gap-1.5 rounded-md text-left ${FOCUS}`}>
           <ChevronRight
             size={14}
@@ -198,18 +231,14 @@ function Section({ title, blurb, count, open, onToggle, action, children }) {
   );
 }
 
-function RailButton({ label, hint, onTip, className = '', children, ...rest }) {
-  const show = (e) => onTip({ label, hint, el: e.currentTarget });
-  const hide = () => onTip(null);
+/** Icon button for the collapsed rail. No hover text; the aria-label is for screen readers. */
+function RailButton({ label, className = '', children, ...rest }) {
   return (
     <button
       {...rest}
+      data-rail
       aria-label={label}
-      onMouseEnter={show}
-      onMouseLeave={hide}
-      onFocus={show}
-      onBlur={hide}
-      className={`group relative grid h-10 w-10 flex-none place-items-center rounded-xl transition ${FOCUS} ${className}`}
+      className={`group relative grid h-9 w-9 flex-none place-items-center rounded-lg transition ${FOCUS} ${className}`}
     >
       {children}
     </button>
@@ -219,20 +248,41 @@ function RailButton({ label, hint, onTip, className = '', children, ...rest }) {
 export function ExtractionSidebar({ skills, agents, active, onSelect, onCreate, onBack }) {
   const [q, setQ] = useState('');
   // Stored as 1/0 so existing saved preferences keep working.
-  const [collapsedFlag, setCollapsedFlag] = useStored(STORAGE_KEY, 0);
-  const collapsed = collapsedFlag === 1;
-  const setCollapsed = (v) => {
-    setCollapsedFlag(v ? 1 : 0);
-    setTip(null);
-    if (v) setQ('');
-  };
+  const [collapsedFlag, setCollapsedFlag, ready] = useStored(STORAGE_KEY, 0);
   const [groups, setGroups] = useStored(GROUPS_KEY, { skills: true, agents: true });
   const [pins, setPins] = useStored(PINS_KEY, []);
-  const [tip, setTip] = useState(null);
+  const collapsed = collapsedFlag === 1;
+
   const asideRef = useRef(null);
+  const toggleRef = useRef(null);
   const searchRef = useRef(null);
   const navRef = useRef(null);
+  const railRef = useRef(null);
   const wantsSearch = useRef(false);
+  const keyRef = useRef(null);
+
+  // Animate width only after the saved state has been applied,
+  // so a reload doesn't visibly slide from expanded to collapsed.
+  const [animate, setAnimate] = useState(false);
+  useEffect(() => {
+    if (!ready) return;
+    let b;
+    const a = requestAnimationFrame(() => {
+      b = requestAnimationFrame(() => setAnimate(true));
+    });
+    return () => {
+      cancelAnimationFrame(a);
+      cancelAnimationFrame(b);
+    };
+  }, [ready]);
+
+  const setCollapsed = (v) => {
+    // The focused control is about to unmount, so hand focus to the toggle.
+    const el = document.activeElement;
+    if (el && el !== toggleRef.current && asideRef.current?.contains(el)) toggleRef.current?.focus();
+    setCollapsedFlag(v ? 1 : 0);
+    if (v) setQ('');
+  };
 
   const openSearch = () => {
     if (collapsed) {
@@ -252,22 +302,26 @@ export function ExtractionSidebar({ skills, agents, active, onSelect, onCreate, 
   }, [collapsed]);
 
   // "/" or Cmd/Ctrl+K: search. "[": collapse or expand.
+  // The handler lives in a ref so the listener is attached once, not every render.
+  keyRef.current = (e) => {
+    if (!asideRef.current?.offsetParent) return; // hidden on small screens
+    if (e.repeat) return; // holding a key must not flicker the sidebar
+    const el = document.activeElement;
+    const typing = el?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el?.tagName);
+    const mod = e.metaKey || e.ctrlKey;
+    if ((mod && e.key.toLowerCase() === 'k') || (e.key === '/' && !mod && !e.altKey && !typing)) {
+      e.preventDefault();
+      openSearch();
+    } else if (e.key === '[' && !mod && !e.altKey && !typing) {
+      setCollapsed(!collapsed);
+    }
+  };
+
   useEffect(() => {
-    const onKey = (e) => {
-      if (!asideRef.current?.offsetParent) return; // hidden on small screens
-      const el = document.activeElement;
-      const typing = el?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el?.tagName);
-      const mod = e.metaKey || e.ctrlKey;
-      if ((mod && e.key.toLowerCase() === 'k') || (e.key === '/' && !mod && !e.altKey && !typing)) {
-        e.preventDefault();
-        openSearch();
-      } else if (e.key === '[' && !mod && !e.altKey && !typing) {
-        setCollapsed(!collapsed);
-      }
-    };
+    const onKey = (e) => keyRef.current?.(e);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const needle = q.trim().toLowerCase();
   const searching = needle.length > 0;
@@ -301,6 +355,17 @@ export function ExtractionSidebar({ skills, agents, active, onSelect, onCreate, 
     else rows[Math.min(next, rows.length - 1)].focus();
   };
 
+  // Up and Down walk the collapsed rail, so keyboard users needn't Tab through every icon.
+  const moveRailFocus = (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const items = [...(railRef.current?.querySelectorAll('[data-rail]') || [])];
+    if (!items.length) return;
+    e.preventDefault();
+    const i = items.indexOf(document.activeElement);
+    const next = e.key === 'ArrowDown' ? i + 1 : i - 1;
+    items[Math.max(0, Math.min(next, items.length - 1))].focus();
+  };
+
   const rows = (list) =>
     list.map(({ p, kind }) => (
       <Row
@@ -316,203 +381,199 @@ export function ExtractionSidebar({ skills, agents, active, onSelect, onCreate, 
       />
     ));
 
-  const showTip = (t) => {
-    if (!t) return setTip(null);
-    const box = asideRef.current.getBoundingClientRect();
-    const r = t.el.getBoundingClientRect();
-    setTip({ label: t.label, hint: t.hint, top: r.top - box.top + r.height / 2 });
-  };
-
   return (
     <aside
       ref={asideRef}
+      id={SIDEBAR_ID}
       aria-label="Extraction pipelines"
-      className={`relative z-20 hidden min-h-0 flex-none flex-col border-r border-line/70 bg-surface transition-[width] duration-200 ease-out motion-reduce:transition-none md:flex ${
-        collapsed ? 'w-[72px]' : 'w-72'
-      }`}
+      className={`hv-sidebar relative z-20 hidden h-full min-h-0 flex-none flex-col md:flex ${
+        animate ? 'transition-[width] duration-200 ease-out motion-reduce:transition-none' : ''
+      } ${collapsed ? 'w-[60px]' : 'w-72'}`}
     >
-      {collapsed ? (
-        <>
-          <div className="flex flex-col items-center gap-1 border-b border-line/70 py-3">
-            <RailButton label="Expand sidebar" hint="Press [" onTip={showTip} onClick={() => setCollapsed(false)} className="bg-accent text-accent-ink shadow-md shadow-accent/25">
-              <Workflow size={18} className="group-hover:hidden group-focus-visible:hidden" />
-              <PanelLeftOpen size={18} className="hidden group-hover:block group-focus-visible:block" />
-            </RailButton>
-            <RailButton label="Back to Loomi" onTip={showTip} onClick={onBack} className="mt-1 text-muted hover:bg-sunk hover:text-ink">
-              <ArrowLeft size={16} />
-            </RailButton>
-            <RailButton label="Search" hint="Press /" onTip={showTip} onClick={openSearch} className="text-muted hover:bg-sunk hover:text-ink">
-              <Search size={16} />
-            </RailButton>
+      {/* The toggle sits outside the clipped wrapper so it can overflow the edge. */}
+      <button
+        ref={toggleRef}
+        onClick={() => setCollapsed(!collapsed)}
+        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        aria-expanded={!collapsed}
+        aria-controls={SIDEBAR_ID}
+        className="absolute -right-3 top-[60px] z-30 grid h-6 w-6 place-items-center rounded-full border border-line bg-surface text-muted shadow-md transition hover:scale-110 hover:border-accent hover:text-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      >
+        {collapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+      </button>
+
+      {/* Clips content while the width animates; each layout keeps a fixed width so it never squishes. */}
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+        {collapsed ? (
+          <div ref={railRef} onKeyDown={moveRailFocus} className="flex h-full min-h-0 w-[60px] flex-none flex-col">
+            <div className="flex flex-col items-center gap-1 border-b border-line/50 py-2.5">
+              <RailButton label="Expand sidebar" onClick={() => setCollapsed(false)} className="bg-accent text-accent-ink">
+                <LoomMark size={20} />
+              </RailButton>
+              <RailButton label="Back to Loomi" onClick={onBack} className="text-muted hover:bg-sunk hover:text-ink">
+                <ArrowLeft size={15} />
+              </RailButton>
+              <RailButton label="Search" onClick={openSearch} className="text-muted hover:bg-sunk hover:text-ink">
+                <Search size={15} />
+              </RailButton>
+            </div>
+            <nav
+              aria-label="Skills and agents"
+              className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto py-2.5 [scrollbar-width:none]"
+            >
+              {['skill', 'agent'].map((kind, n) => {
+                const k = KIND[kind];
+                const list = [...pinned, ...lists[kind]].filter((x) => x.kind === kind);
+                return (
+                  <div key={kind} className={`flex flex-col items-center gap-1 ${n ? 'mt-1.5 border-t border-line pt-2.5' : ''}`}>
+                    {list.map(({ p }) => {
+                      const on = active === p.slug;
+                      const isPin = pins.includes(p.slug);
+                      return (
+                        <RailButton
+                          key={p.slug}
+                          label={isPin ? `${p.name} (pinned)` : p.name}
+                          onClick={() => onSelect(p.slug)}
+                          aria-current={on ? 'page' : undefined}
+                          className={on ? k.iconOn : k.iconOff}
+                        >
+                          <k.Icon size={16} />
+                          {on && <span className={`absolute -left-3 inset-y-2 w-[3px] rounded-r-full ${k.bar}`} />}
+                          {isPin && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute -right-1 -top-1 grid h-4 w-4 place-items-center rounded-full bg-surface text-ink shadow ring-1 ring-line"
+                            >
+                              <Pin size={9} />
+                            </span>
+                          )}
+                        </RailButton>
+                      );
+                    })}
+                    <RailButton label={`New ${k.label}`} onClick={() => onCreate(kind)} className={`border border-dashed ${k.add} ${k.dashed}`}>
+                      <Plus size={14} />
+                    </RailButton>
+                  </div>
+                );
+              })}
+            </nav>
           </div>
-          <nav
-            aria-label="Skills and agents"
-            onScroll={() => setTip(null)}
-            className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto py-3 [scrollbar-width:none]"
-          >
-            {['skill', 'agent'].map((kind, n) => {
-              const k = KIND[kind];
-              const list = [...pinned, ...lists[kind]].filter((x) => x.kind === kind);
-              return (
-                <div key={kind} className={`flex flex-col items-center gap-1 ${n ? 'mt-2 border-t border-line pt-3' : ''}`}>
-                  {list.map(({ p }) => {
-                    const on = active === p.slug;
+        ) : (
+          <div className="flex h-full min-h-0 w-72 flex-none flex-col">
+            <header className="px-3 pt-3">
+              <div className="flex items-center justify-between">
+                <button onClick={onBack} className={`group flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-semibold text-muted transition hover:bg-sunk/60 hover:text-ink ${FOCUS}`}>
+                  <ArrowLeft size={13} className="transition-transform group-hover:-translate-x-0.5 motion-reduce:transition-none" />
+                  Back to Loomi
+                </button>
+              </div>
+
+              <div className="mt-3 flex items-center gap-3 px-1">
+                <span className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-accent text-accent-ink">
+                  <LoomMark size={22} />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-base font-extrabold leading-tight tracking-tight text-ink">Zoho Extractions</p>
+                  <p className="truncate text-[11px] text-muted">Documents to structured data</p>
+                </div>
+              </div>
+
+              <div className="relative mt-3">
+                <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                <input
+                  ref={searchRef}
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      if (q) setQ('');
+                      else e.currentTarget.blur();
+                    } else if (e.key === 'Enter' && topMatch && !e.nativeEvent.isComposing) {
+                      onSelect(topMatch);
+                    } else moveFocus(e);
+                  }}
+                  aria-label="Find a skill or agent"
+                  placeholder="Find a skill or agent"
+                  className="h-9 w-full rounded-xl border border-transparent bg-sunk pl-9 pr-9 text-[13px] text-ink placeholder:text-muted transition focus:border-accent focus:bg-surface focus:outline-none focus:ring-4 focus:ring-accent/15"
+                />
+                {q ? (
+                  <button
+                    onClick={() => { setQ(''); searchRef.current?.focus(); }}
+                    aria-label="Clear search"
+                    className={`absolute right-2 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-muted hover:text-ink ${FOCUS}`}
+                  >
+                    <X size={13} />
+                  </button>
+                ) : (
+                  <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-surface px-1.5 font-mono text-[10px] text-muted">/</kbd>
+                )}
+              </div>
+              <p role="status" className="sr-only">{searching ? `${found} result${found === 1 ? '' : 's'}` : ''}</p>
+            </header>
+
+            <nav ref={navRef} aria-label="Skills and agents" onKeyDown={moveFocus} className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+              {searching && found === 0 ? (
+                <div className="px-4 py-10 text-center text-xs text-muted">
+                  <SearchX size={22} className="mx-auto mb-2" />
+                  <p className="font-bold text-ink">Nothing matches “{q.trim()}”</p>
+                  <p className="mt-1">Check the spelling, or create it.</p>
+                  <div className="mt-3 flex justify-center gap-2">
+                    {['skill', 'agent'].map((kind) => (
+                      <button key={kind} onClick={() => onCreate(kind)} className={`rounded-lg border border-dashed px-2.5 py-1.5 font-bold transition ${KIND[kind].add} ${KIND[kind].dashed} ${FOCUS}`}>
+                        New {kind}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {pinned.length > 0 && (
+                    <section aria-label="Pinned">
+                      <p className="flex items-center gap-1.5 px-1 pb-1.5 pt-3 text-[13px] font-extrabold text-ink">
+                        <Pin size={13} className="text-muted" /> Pinned
+                      </p>
+                      <ul className="space-y-0.5">{rows(pinned)}</ul>
+                    </section>
+                  )}
+
+                  {['skill', 'agent'].map((kind) => {
+                    const k = KIND[kind];
+                    const key = `${kind}s`;
+                    const list = lists[kind];
+                    const total = kind === 'skill' ? skills.length : agents.length;
+                    if (searching && list.length === 0) return null;
+                    // Searching reveals everything; a closed group still shows the open page.
+                    const open = searching || groups[key] !== false;
+                    const visible = open ? list : list.filter((x) => x.p.slug === active);
                     return (
-                      <RailButton
-                        key={p.slug}
-                        label={p.name}
-                        hint={describe(p, kind).text}
-                        onTip={showTip}
-                        onClick={() => onSelect(p.slug)}
-                        aria-current={on ? 'page' : undefined}
-                        className={on ? k.iconOn : k.iconOff}
+                      <Section
+                        key={kind}
+                        title={k.title}
+                        blurb={k.blurb}
+                        count={searching ? `${list.length} of ${total}` : total}
+                        open={open}
+                        onToggle={() => setGroups((g) => ({ ...g, [key]: g[key] === false }))}
+                        action={
+                          <button onClick={() => onCreate(kind)} aria-label={`New ${k.label}`} className={`grid h-7 w-7 flex-none place-items-center rounded-lg transition ${k.add} ${FOCUS}`}>
+                            <Plus size={16} />
+                          </button>
+                        }
                       >
-                        <k.Icon size={17} />
-                        {on && <span className={`absolute -left-4 inset-y-2 w-[3px] rounded-r-full ${k.bar}`} />}
-                      </RailButton>
+                        <ul className="space-y-0.5">{rows(visible)}</ul>
+                        {open && total === 0 && (
+                          <button onClick={() => onCreate(kind)} className={`w-full rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted transition ${k.dashed} ${FOCUS}`}>
+                            No {k.title.toLowerCase()} yet. <strong className="block text-ink">Create your first {k.label}</strong>
+                          </button>
+                        )}
+                      </Section>
                     );
                   })}
-                  <RailButton label={`New ${k.label}`} onTip={showTip} onClick={() => onCreate(kind)} className={`border border-dashed ${k.add} ${k.dashed}`}>
-                    <Plus size={15} />
-                  </RailButton>
-                </div>
-              );
-            })}
-          </nav>
-          {tip && (
-            <div
-              role="tooltip"
-              style={{ top: tip.top }}
-              className="pointer-events-none absolute left-full z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded-lg bg-ink px-2.5 py-1.5 text-xs text-surface shadow-lg"
-            >
-              <p className="font-bold">{tip.label}</p>
-              {tip.hint && <p className="text-[11px] opacity-70">{tip.hint}</p>}
-            </div>
-          )}
-        </>
-      ) : (
-        <>
-          <header className="px-3 pt-3">
-            <div className="flex items-center justify-between">
-              <button onClick={onBack} className={`group flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-semibold text-muted transition hover:bg-sunk hover:text-ink ${FOCUS}`}>
-                <ArrowLeft size={13} className="transition-transform group-hover:-translate-x-0.5 motion-reduce:transition-none" />
-                Back to Loomi
-              </button>
-              <button
-                onClick={() => setCollapsed(true)}
-                title="Collapse sidebar ([)"
-                aria-label="Collapse sidebar"
-                className={`grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-sunk hover:text-ink ${FOCUS}`}
-              >
-                <PanelLeftClose size={16} />
-              </button>
-            </div>
-
-            <div className="mt-3 flex items-center gap-3 px-1">
-              <span className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-accent text-accent-ink shadow-md shadow-accent/25">
-                <Workflow size={19} />
-              </span>
-              <div className="min-w-0">
-                <p className="truncate text-base font-extrabold leading-tight tracking-tight text-ink">Zoho Extractions</p>
-                <p className="truncate text-[11px] text-muted">Documents to structured data</p>
-              </div>
-            </div>
-
-            <div className="relative mt-3">
-              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-              <input
-                ref={searchRef}
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    if (q) setQ('');
-                    else e.currentTarget.blur();
-                  } else if (e.key === 'Enter' && topMatch && !e.nativeEvent.isComposing) {
-                    onSelect(topMatch);
-                  } else moveFocus(e);
-                }}
-                aria-label="Find a skill or agent"
-                placeholder="Find a skill or agent"
-                className="h-9 w-full rounded-xl border border-transparent bg-sunk pl-9 pr-9 text-[13px] text-ink placeholder:text-muted transition focus:border-accent focus:bg-surface focus:outline-none focus:ring-4 focus:ring-accent/15"
-              />
-              {q ? (
-                <button
-                  onClick={() => { setQ(''); searchRef.current?.focus(); }}
-                  aria-label="Clear search"
-                  className={`absolute right-2 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-muted hover:text-ink ${FOCUS}`}
-                >
-                  <X size={13} />
-                </button>
-              ) : (
-                <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-surface px-1.5 font-mono text-[10px] text-muted">/</kbd>
+                </>
               )}
-            </div>
-            <p role="status" className="sr-only">{searching ? `${found} result${found === 1 ? '' : 's'}` : ''}</p>
-          </header>
-
-          <nav ref={navRef} aria-label="Skills and agents" onKeyDown={moveFocus} className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-            {searching && found === 0 ? (
-              <div className="px-4 py-10 text-center text-xs text-muted">
-                <SearchX size={22} className="mx-auto mb-2" />
-                <p className="font-bold text-ink">Nothing matches “{q.trim()}”</p>
-                <p className="mt-1">Check the spelling, or create it.</p>
-                <div className="mt-3 flex justify-center gap-2">
-                  {['skill', 'agent'].map((kind) => (
-                    <button key={kind} onClick={() => onCreate(kind)} className={`rounded-lg border border-dashed px-2.5 py-1.5 font-bold transition ${KIND[kind].add} ${KIND[kind].dashed} ${FOCUS}`}>
-                      New {kind}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <>
-                {pinned.length > 0 && (
-                  <section aria-label="Pinned">
-                    <p className="flex items-center gap-1.5 px-1 pb-1.5 pt-3 text-[13px] font-extrabold text-ink">
-                      <Pin size={13} className="text-muted" /> Pinned
-                    </p>
-                    <ul className="space-y-0.5">{rows(pinned)}</ul>
-                  </section>
-                )}
-
-                {['skill', 'agent'].map((kind) => {
-                  const k = KIND[kind];
-                  const key = `${kind}s`;
-                  const list = lists[kind];
-                  const total = kind === 'skill' ? skills.length : agents.length;
-                  if (searching && list.length === 0) return null;
-                  // Searching reveals everything; a closed group still shows the open page.
-                  const open = searching || groups[key] !== false;
-                  const visible = open ? list : list.filter((x) => x.p.slug === active);
-                  return (
-                    <Section
-                      key={kind}
-                      title={k.title}
-                      blurb={k.blurb}
-                      count={searching ? `${list.length} of ${total}` : total}
-                      open={open}
-                      onToggle={() => setGroups((g) => ({ ...g, [key]: g[key] === false }))}
-                      action={
-                        <button onClick={() => onCreate(kind)} title={`New ${k.label}`} aria-label={`New ${k.label}`} className={`grid h-7 w-7 flex-none place-items-center rounded-lg transition ${k.add} ${FOCUS}`}>
-                          <Plus size={16} />
-                        </button>
-                      }
-                    >
-                      <ul className="space-y-0.5">{rows(visible)}</ul>
-                      {open && total === 0 && (
-                        <button onClick={() => onCreate(kind)} className={`w-full rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted transition ${k.dashed} ${FOCUS}`}>
-                          No {k.title.toLowerCase()} yet. <strong className="block text-ink">Create your first {k.label}</strong>
-                        </button>
-                      )}
-                    </Section>
-                  );
-                })}
-              </>
-            )}
-          </nav>
-        </>
-      )}
+            </nav>
+          </div>
+        )}
+      </div>
     </aside>
   );
 }

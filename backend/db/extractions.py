@@ -44,37 +44,38 @@ def record_extraction(
         return ext_id
 
 
-def list_extractions(user_id: Optional[int] = None, limit: int = 50, offset: int = 0) -> List[dict]:
+def list_extractions(
+    user_id: Optional[int] = None,
+    limit: int = 50,
+    offset: int = 0,
+    source: Optional[str] = None,
+) -> List[dict]:
+    clauses: list[str] = []
+    params: list = []
+    if user_id:
+        clauses.append("e.user_id = ?")
+        params.append(user_id)
+    if source == "chat":
+        clauses.append("e.api_key_id IS NULL")
+    elif source == "api":
+        clauses.append("e.api_key_id IS NOT NULL")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.extend([limit, offset])
     with get_db() as conn:
-        if user_id:
-            cur = conn.execute(
-                """
-                SELECT e.id, e.user_id, e.api_key_id, k.name as api_key_name,
-                       e.filename, e.model, e.method, e.prompt_tokens,
-                       e.completion_tokens, e.total_tokens, e.took_seconds, e.text,
-                       e.created_at, substr(e.text, 1, 150) as preview
-                FROM extractions e
-                LEFT JOIN api_keys k ON e.api_key_id = k.id
-                WHERE e.user_id = ?
-                ORDER BY e.id DESC
-                LIMIT ? OFFSET ?
-                """,
-                (user_id, limit, offset),
-            )
-        else:
-            cur = conn.execute(
-                """
-                SELECT e.id, e.user_id, e.api_key_id, k.name as api_key_name,
-                       e.filename, e.model, e.method, e.prompt_tokens,
-                       e.completion_tokens, e.total_tokens, e.took_seconds, e.text,
-                       e.created_at, substr(e.text, 1, 150) as preview
-                FROM extractions e
-                LEFT JOIN api_keys k ON e.api_key_id = k.id
-                ORDER BY e.id DESC
-                LIMIT ? OFFSET ?
-                """,
-                (limit, offset),
-            )
+        cur = conn.execute(
+            f"""
+            SELECT e.id, e.user_id, e.api_key_id, k.name as api_key_name,
+                   e.filename, e.model, e.method, e.prompt_tokens,
+                   e.completion_tokens, e.total_tokens, e.took_seconds, e.text,
+                   e.created_at, substr(e.text, 1, 150) as preview
+            FROM extractions e
+            LEFT JOIN api_keys k ON e.api_key_id = k.id
+            {where}
+            ORDER BY e.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            tuple(params),
+        )
         return [dict(r) for r in cur.fetchall()]
 
 

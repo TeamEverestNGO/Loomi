@@ -76,8 +76,8 @@ export default function App() {
   const fairTestOpen = path === '/fair-test';
   const isKnownRoute = path === '/' || path === '/login' || !!chatMatch || dotsOpen || isDatabaseRoute || homeVisitsOpen || apiKeysOpen || skillsOpen || mcpOpen || fairTestOpen;
   const isNotFound = !isKnownRoute;
-  const isModalRoute = apiKeysOpen || skillsOpen || mcpOpen || fairTestOpen;
-  const isOverlayRoute = isModalRoute || isDatabaseRoute || homeVisitsOpen;
+  const isModalRoute = skillsOpen || mcpOpen || fairTestOpen;
+  const isOverlayRoute = isModalRoute || isDatabaseRoute || homeVisitsOpen || apiKeysOpen;
   const isAdmin = currentUser?.role === 'admin';
   const adminDbOpen = isDatabaseRoute && isAdmin;
 
@@ -630,6 +630,13 @@ export default function App() {
               onBack={closeOverlay}
               notify={notify}
             />
+          ) : apiKeysOpen ? (
+            <ApiKeysModal
+              open
+              onBack={closeOverlay}
+              notify={notify}
+              user={currentUser}
+            />
           ) : dotsOpen ? (
             <DotsWorkspace
               user={currentUser}
@@ -735,7 +742,6 @@ export default function App() {
         onLoadDemoBenchmark={handleLoadDemoBenchmark}
       />
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      <ApiKeysModal open={apiKeysOpen} onClose={closeOverlay} notify={notify} user={currentUser} />
       <SkillsModal
         open={skillsOpen}
         onClose={closeOverlay}

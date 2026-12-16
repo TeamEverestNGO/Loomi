@@ -1,4 +1,5 @@
 """User stats and extraction history endpoints (/api/stats, /api/extractions/*)."""
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 import db
@@ -14,10 +15,10 @@ def get_stats(user_and_key=Depends(require_user)):
 
 
 @router.get("/extractions")
-def get_extractions(limit: int = 50, offset: int = 0, user_and_key=Depends(require_user)):
+def get_extractions(limit: int = 50, offset: int = 0, source: Optional[str] = None, user_and_key=Depends(require_user)):
     user, _ = user_and_key
-    uid = None if user.get("role") == "admin" else user["id"]
-    return db.list_extractions(uid, limit=limit, offset=offset)
+    uid = user["id"] if (source == "api" or user.get("role") != "admin") else None
+    return db.list_extractions(uid, limit=limit, offset=offset, source=source)
 
 
 @router.get("/extractions/{ext_id}")

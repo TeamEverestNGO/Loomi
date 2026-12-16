@@ -12,6 +12,7 @@ import {
   HeartHandshake,
   Home,
   Loader2,
+  Save,
   Upload,
   UserCheck,
   Users,
@@ -42,7 +43,7 @@ import {
 import ExtractionTable from './ExtractionTable';
 
 const DEFAULT_FOLDER_URL =
-  'https://workdrive.teameverest.ngo/folder/pmev9f7b783699da243bb8014767bc6a212c0?layout=list';
+  'https://workdrive.teameverest.ngo/folder/8vaxica96ba92fb484f57bf1dbece04424bf6';
 
 const SORTS = {
   newest: {
@@ -214,8 +215,7 @@ function DropZone({ onFile, busy, children }) {
       onDrop={(e) => {
         e.preventDefault();
         setOver(false);
-        const f = e.dataTransfer.files?.[0];
-        if (f) onFile(f);
+        if (e.dataTransfer.files?.length) onFile(e.dataTransfer.files);
       }}
       className={`relative rounded-2xl transition ${over ? 'ring-2 ring-accent ring-offset-2 ring-offset-canvas' : ''}`}
     >
@@ -224,7 +224,7 @@ function DropZone({ onFile, busy, children }) {
         <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-surface/85 text-xs font-bold text-accent backdrop-blur-sm">
           <span className="inline-flex items-center gap-2">
             {busy ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
-            {busy ? 'Reading the PDF…' : 'Drop the PDF to extract it'}
+            {busy ? 'Creating PDF & extracting…' : 'Drop PDF or page images to extract'}
           </span>
         </div>
       )}
@@ -253,15 +253,17 @@ const SECTION_NAV = [
 
 /* ───────────── main panel ───────────── */
 
-export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, pipeline }) {
+export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, pipeline, onPipelineUpdated }) {
   const { data, loading, error, reload } = useExtractionData('/api/pipelines/college-model/records');
   const [folderUrl, setFolderUrl] = useState(pipeline?.source_report || DEFAULT_FOLDER_URL);
+  const [savingFolder, setSavingFolder] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [showRawJson, setShowRawJson] = useState(false);
   const [hideEmpty, setHideEmpty] = useState(false);
   const [activeSection, setActiveSection] = useState('p1');
+  const [pushingZoho, setPushingZoho] = useState(false);
   const fileRef = useRef(null);
 
   const records = data?.records || [];
@@ -296,18 +298,74 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
   /* scroll-spy for the section nav */
   useEffect(() => {
     if (!selected || showRawJson || tab !== 'extractions') return undefined;
-    const els = SECTION_NAV.map(([id]) => document.getElementById(id)).filter(Boolean);
-    if (!els.length) return undefined;
-    const io = new IntersectionObserver(
-      (entries) => {
-        const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-        if (vis) setActiveSection(vis.target.id);
-      },
-      { rootMargin: '-10% 0px -70% 0px' },
-    );
-    els.forEach((el) => io.observe(el));
-    return () => io.disconnect();
+    const onScroll = () => {
+      const els = SECTION_NAV.map(([id]) => document.getElementById(id)).filter(Boolean);
+      if (!els.length) return;
+      const doc = document.documentElement;
+      if (window.innerHeight + window.scrollY >= doc.scrollHeight - 24) {
+        setActiveSection(els[els.length - 1].id);
+        return;
+      }
+      let cur = els[0].id;
+      for (const el of els) {
+        if (el.getBoundingClientRect().top <= 160) cur = el.id;
+      }
+      setActiveSection(cur);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, [selected, showRawJson, tab]);
+
+  const handlePushZoho = async (recordId) => {
+    setPushingZoho(true);
+    try {
+      const res = await fetch(`/api/college-model/${recordId}/push-zoho`, { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || `Zoho push failed (${res.status})`);
+      const doneCnt = Object.values(body.zoho_sync_status || {}).filter((s) => s?.status === 'done').length;
+      notify?.(`Synced ${doneCnt}/5 Zoho Creator reports`);
+      await reload(true);
+    } catch (e) {
+      notify?.(e.message, 'error');
+    } finally {
+      setPushingZoho(false);
+    }
+  };
+
+  const savedFolderUrl = (pipeline?.source_report || DEFAULT_FOLDER_URL).trim();
+  const folderDirty = folderUrl.trim() !== savedFolderUrl;
+
+  useEffect(() => {
+    if (pipeline?.source_report) {
+      setFolderUrl(pipeline.source_report);
+    }
+  }, [pipeline?.source_report]);
+
+  const handleSaveFolder = async () => {
+    const cleaned = folderUrl.trim();
+    if (!cleaned) {
+      notify?.('Enter a WorkDrive folder URL', 'error');
+      return;
+    }
+    setSavingFolder(true);
+    try {
+      const res = await fetch('/api/college-model/folder', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder_url: cleaned }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || `Save failed (${res.status})`);
+      setFolderUrl(body.folder_url || cleaned);
+      notify?.('WorkDrive folder link saved');
+      onPipelineUpdated?.();
+    } catch (e) {
+      notify?.(e.message, 'error');
+    } finally {
+      setSavingFolder(false);
+    }
+  };
 
   const handleSync = async () => {
     setSyncing(true);
@@ -329,20 +387,23 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
   };
 
   const uploadFile = useCallback(
-    async (file) => {
-      if (!file) return;
-      if (!/\.pdf$/i.test(file.name)) {
-        notify?.('Only PDF files can be extracted', 'error');
+    async (input) => {
+      const list = input instanceof File ? [input] : Array.from(input || []);
+      if (!list.length) return;
+      const isSinglePdf = list.length === 1 && /\.pdf$/i.test(list[0].name);
+      const allImages = list.every((f) => /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(f.name) || f.type?.startsWith('image/'));
+      if (!isSinglePdf && !allImages) {
+        notify?.('Upload 1 PDF or page images (JPG/PNG)', 'error');
         return;
       }
       setUploading(true);
       try {
         const form = new FormData();
-        form.append('file', file);
+        list.forEach((f) => form.append('files', f));
         const res = await fetch('/api/college-model/upload', { method: 'POST', body: form });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.detail || `Upload failed (${res.status})`);
-        notify?.(`Extracted ${body.record?.student_name || file.name}`);
+        notify?.(`Extracted ${body.record?.student_name || body.record?.file_name || list[0].name}`);
         await reload(true);
         if (body.record?.id) {
           setSelectedId(body.record.id);
@@ -358,16 +419,16 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
   );
 
   const handleUpload = (e) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files;
+    if (files?.length) uploadFile(files);
     e.target.value = '';
-    uploadFile(file);
   };
 
   const actionControls = (
     <div className="flex flex-wrap items-center gap-2">
-      <input type="file" ref={fileRef} accept=".pdf,application/pdf" className="hidden" onChange={handleUpload} />
+      <input type="file" ref={fileRef} multiple accept=".pdf,application/pdf,image/*" className="hidden" onChange={handleUpload} />
       <Button variant="outline" size="sm" icon={Upload} loading={uploading} onClick={() => fileRef.current?.click()}>
-        Upload PDF
+        Upload PDF / Images
       </Button>
       <Button size="sm" icon={FolderSync} loading={syncing} onClick={handleSync}>
         Sync WorkDrive
@@ -412,7 +473,11 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
         ['Token Number', r.token_number || d.token_number],
         ['Applicant ID', r.applicant_id || d.applicant_id],
         ['Student Name', r.student_name || d.student_name],
+        ['College Name', r.college_name || d.college_name],
+        ['Course Name', r.course_name || d.course_name],
         ['Interviewer', r.interviewer_name || d.interviewer_name],
+        ['Category / Grade Note', d.category_grade],
+        ['PU / 12th % Note', d.pu_percentage],
         ['Career Goals', si.career_goals],
         ['Strengths', si.strengths],
         ['Weaknesses', si.weaknesses],
@@ -438,6 +503,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
         ['Course Name', inc.course_name],
         ['Fees / Semester', inc.college_fees_per_semester],
         ['Fees / Year', inc.college_fees_per_year],
+        ['Fee Quota Note', inc.fee_quota_notes],
         ['Planning to Join', inc.planning_to_join_details],
         ['How Pay Fees', inc.how_pay_college_fees],
         ['Health Issues', join(inc.has_health_issues, inc.health_issues_details)],
@@ -448,6 +514,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
         ['House Ownership', join(fbc.house, fbc.rent_or_lease_amount)],
         ['Type of House', fbc.type_of_house],
         ['Type of Ceiling', fbc.type_of_ceiling],
+        ['Other Expensive Appliances', fbc.other_expensive_appliances],
         ['Bathroom', fbc.bathroom],
         ['Kitchen Type', fbc.kitchen_type],
         ['Assets', Array.isArray(fbc.assets) ? fbc.assets.join(', ') : fbc.assets],
@@ -495,7 +562,10 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
       ['Recommended', recommend || '—', isYes(recommend) ? 'text-ok' : isNo(recommend) ? 'text-danger' : ''],
     ];
 
-    const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const jump = (id) => {
+      setActiveSection(id);
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
 
     return (
       <Page>
@@ -514,6 +584,9 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
           }
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" icon={FolderSync} loading={pushingZoho} onClick={() => handlePushZoho(r.id)}>
+                Push to Zoho
+              </Button>
               <Button variant="outline" size="sm" icon={Code2} onClick={() => setShowRawJson((v) => !v)}>
                 {showRawJson ? 'Structured view' : 'Raw JSON'}
               </Button>
@@ -524,7 +597,45 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
               )}
             </div>
           }
-          footer={r.error_message && <ErrorBanner>{r.error_message}</ErrorBanner>}
+          footer={
+            <div className="space-y-2">
+              {r.error_message && <ErrorBanner>{r.error_message}</ErrorBanner>}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="mr-1 font-semibold text-muted">Zoho Creator:</span>
+                {[
+                  ['student_interview', 'Student Interview', 'OCR_View_Student_Interview_Report'],
+                  ['parent_interview', 'Parent Interview', 'OCR_View_All_Parent_Interview_Report'],
+                  ['family_background', 'Family Background', 'OCR_View_All_Family_Background_Report'],
+                  ['volunteer_feedback', 'Volunteer Ratings', 'OCR_View_All_Volunteer_Ratings_Report'],
+                  ['final_interview', 'Final Interview', 'OCR_View_All_Final_Interview_Report'],
+                ].map(([k, lbl, rpt]) => {
+                  const st = r.zoho_sync_status?.[k];
+                  const ok = st?.status === 'done';
+                  const err = st?.status === 'error';
+                  return (
+                    <a
+                      key={k}
+                      href={`https://creatorapp.zoho.com/teameverest/iatc-selection-one-app#Report:${rpt}${st?.recordId ? `?ID=${encodeURIComponent(st.recordId)}` : ''}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={err ? st.error : ok ? `Open Zoho record ${st.recordId || ''}` : 'Not synced yet'}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition hover:opacity-80 ${
+                        ok
+                          ? 'border-ok/35 bg-ok/10 text-ok'
+                          : err
+                            ? 'border-danger/35 bg-danger/10 text-danger'
+                            : 'border-line bg-sunk/60 text-muted'
+                      }`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-ok' : err ? 'bg-danger' : 'bg-muted/50'}`} />
+                      {lbl}
+                      {ok && st?.recordId && <span className="font-mono text-[10px] opacity-80">#{st.recordId.slice(-6)}</span>}
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          }
         />
 
         {showRawJson ? (
@@ -767,6 +878,16 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
               placeholder="https://workdrive.teameverest.ngo/folder/..."
               className="flex-1 rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20"
             />
+            <Button
+              variant={folderDirty ? 'primary' : 'outline'}
+              size="sm"
+              icon={Save}
+              loading={savingFolder}
+              disabled={!folderDirty && !savingFolder}
+              onClick={handleSaveFolder}
+            >
+              {folderDirty ? 'Save' : 'Saved'}
+            </Button>
             {actionControls}
           </div>
         </Card>

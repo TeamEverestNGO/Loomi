@@ -5,68 +5,140 @@ import {
 } from './apiKeyHelpers';
 
 export function ExtractionHistoryList({
-  stats, keyList, history, mine, visibleHistory, groups, maxHistTokens, histSearch, setHistSearch, setSelectedId,
+  keyList, history, mine, visibleHistory, groups, histSearch, setHistSearch, histKeyFilter, setHistKeyFilter, setSelectedId,
+  page = 0, totalPages = 1, pageSize = 25, setPage, canLoadMore, onLoadMore,
 }) {
+  const pagedRows = groups.flatMap((g) => g.items);
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-        {stats ? (
-          <>
-            <Stat icon={FileText} label="Extractions" value={num(stats.extractions_count)} />
-            <Stat icon={Layers} label="Tokens logged" value={num(stats.total_tokens)} tone="text-accent" />
-            <Stat icon={Key} label="Active keys" value={num(stats.active_api_keys ?? keyList.length)} tone="text-ok" />
-          </>
-        ) : (
-          <><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></>
-        )}
-      </div>
+      {keyList.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setHistKeyFilter('all')}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+              histKeyFilter === 'all' ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-surface text-muted hover:text-ink'
+            }`}>
+            All keys ({mine.length})
+          </button>
+          {keyList.map((k) => {
+            const cnt = mine.filter((r) => String(r.api_key_id || '') === String(k.id)).length;
+            return (
+              <button
+                key={k.id}
+                type="button"
+                onClick={() => setHistKeyFilter(String(k.id))}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  histKeyFilter === String(k.id) ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-surface text-muted hover:text-ink'
+                }`}>
+                {k.name} ({cnt})
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-3">
-          <h4 className="text-xs font-bold text-ink">Your recent extractions</h4>
-          <div className="w-52"><SearchBox value={histSearch} onChange={setHistSearch} placeholder="Search files, models…" /></div>
+          <h4 className="text-xs font-bold text-ink">API extraction table ({num(visibleHistory.length)})</h4>
+          <div className="w-56"><SearchBox value={histSearch} onChange={setHistSearch} placeholder="Search files, keys, models…" /></div>
         </div>
 
         {history === null ? (
           <div className="space-y-2"><Skeleton className="h-14" /><Skeleton className="h-14" /></div>
         ) : mine.length === 0 ? (
-          <EmptyState icon={Inbox} title="You have no extractions yet">Run an OCR job from the app or the API and it will show up here.</EmptyState>
+          <EmptyState icon={Inbox} title="You have no API extractions yet">Run an OCR job using one of your API keys and it will show up here.</EmptyState>
         ) : visibleHistory.length === 0 ? (
           <p className="rounded-xl border border-dashed border-line px-6 py-8 text-center text-xs text-muted">Nothing matches &ldquo;{histSearch}&rdquo;.</p>
         ) : (
-          <div className="space-y-4">
-            {groups.map((g) => (
-              <div key={g.label}>
-                <p className="mb-1.5 px-1 text-xs font-semibold text-muted">{g.label}</p>
-                <ul className="divide-y divide-line/70 overflow-hidden rounded-xl border border-line">
-                  {g.items.map((h) => (
-                    <li key={h.id}>
-                      <button
+          <div className="space-y-3">
+            <div className="overflow-x-auto rounded-xl border border-line bg-surface/85 shadow-sm backdrop-blur-md">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-line/70 bg-sunk/60 text-[10.5px] uppercase tracking-wider text-muted">
+                  <tr>
+                    <th className="px-3.5 py-2.5 font-semibold">ID</th>
+                    <th className="px-3.5 py-2.5 font-semibold">File &amp; Preview</th>
+                    <th className="px-3.5 py-2.5 font-semibold">API Key</th>
+                    <th className="px-3.5 py-2.5 font-semibold">Model</th>
+                    <th className="px-3.5 py-2.5 text-right font-semibold">Tokens</th>
+                    <th className="px-3.5 py-2.5 text-right font-semibold">Time</th>
+                    <th className="px-3.5 py-2.5 font-semibold">When</th>
+                    <th className="w-8 px-2 py-2.5" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/60">
+                  {pagedRows.map((h) => {
+                    const sec = Number(h.took_seconds) || 0;
+                    const speedCls = sec >= 30 ? 'bg-danger/10 text-danger' : sec > 0 && sec <= 5 ? 'bg-ok/10 text-ok' : 'bg-sunk text-muted';
+                    return (
+                      <tr
+                        key={h.id}
                         onClick={() => setSelectedId(h.id)}
-                        className="group flex w-full items-center gap-3 border-l-[3px] border-transparent px-3.5 py-3 text-left transition-colors hover:border-accent hover:bg-accent/5 focus-visible:border-accent focus-visible:bg-accent/5 focus-visible:outline-none">
-                        <div className={`grid h-9 w-9 flex-none place-items-center rounded-lg ${modelTone(h.model)}`}><FileText size={15} /></div>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs font-semibold text-ink">{h.filename}</p>
-                          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted">
-                            <span className={`rounded px-1.5 py-px font-mono text-[10px] font-bold ${modelTone(h.model)}`}>{h.model}</span>
-                            <span>#{h.id}</span>
-                            <span title={formatDateTime(h.created_at)}>{timeAgo(h.created_at)}</span>
-                          </p>
-                          <span className="mt-1.5 block h-[3px] overflow-hidden rounded-full bg-sunk">
-                            <span className={`block h-full rounded-full ${modelBar(h.model)}`} style={{ width: `${Math.max(4, ((Number(h.total_tokens) || 0) / maxHistTokens) * 100)}%` }} />
+                        className="group cursor-pointer transition-colors hover:bg-accent/5">
+                        <td className="px-3.5 py-3 font-mono text-[11px] text-muted">#{h.id}</td>
+                        <td className="max-w-[260px] px-3.5 py-3">
+                          <p className="truncate font-semibold text-ink group-hover:text-accent">{h.filename}</p>
+                          {h.preview && <p className="mt-0.5 truncate text-[11px] text-muted">{h.preview}</p>}
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-3">
+                          {h.api_key_name ? (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-line/70 bg-sunk/80 px-2 py-0.5 text-[11px] font-medium text-ink">
+                              <Key size={10} className="text-accent" />{h.api_key_name}
+                            </span>
+                          ) : '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-3">
+                          <span className={`rounded-md px-2 py-0.5 font-mono text-[10.5px] font-bold ${modelTone(h.model)}`}>{h.model}</span>
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-3 text-right font-mono tabular-nums text-ink">{num(h.total_tokens)}</td>
+                        <td className="whitespace-nowrap px-3.5 py-3 text-right">
+                          <span className={`inline-block rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${speedCls}`}>
+                            {duration(h.took_seconds)}
                           </span>
-                        </div>
-                        <div className="hidden flex-none text-right text-[11px] text-muted sm:block">
-                          <p className="font-mono font-bold tabular-nums text-ink">{num(h.total_tokens)} tokens</p>
-                          <p className={`font-mono tabular-nums ${Number(h.took_seconds) >= 60 ? 'font-bold text-marker' : ''}`}>{duration(h.took_seconds)}</p>
-                        </div>
-                        <ChevronRight size={16} className="flex-none text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-muted" title={formatDateTime(h.created_at)}>
+                          {timeAgo(h.created_at)}
+                        </td>
+                        <td className="px-2 py-3 text-right text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent"><ChevronRight size={14} /></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface/85 px-3.5 py-2.5 text-xs backdrop-blur-md">
+              <span className="font-mono text-[11px] text-muted tabular-nums">
+                Showing {page * pageSize + 1}–{Math.min(visibleHistory.length, (page + 1) * pageSize)} of {num(visibleHistory.length)}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {canLoadMore && (
+                  <button
+                    type="button"
+                    onClick={onLoadMore}
+                    className="mr-2 rounded-lg border border-line px-2.5 py-1 text-[11px] font-semibold text-accent transition hover:border-accent">
+                    Load older
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={page <= 0}
+                  onClick={() => setPage?.((p) => Math.max(0, p - 1))}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-line px-2.5 font-semibold text-ink transition hover:border-accent disabled:cursor-not-allowed disabled:opacity-40">
+                  <ChevronLeft size={13} /> Prev
+                </button>
+                <span className="px-2 font-mono text-[11px] text-muted tabular-nums">
+                  Page <strong className="text-ink">{page + 1}</strong> / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={page + 1 >= totalPages}
+                  onClick={() => setPage?.((p) => Math.min(totalPages - 1, p + 1))}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-line px-2.5 font-semibold text-ink transition hover:border-accent disabled:cursor-not-allowed disabled:opacity-40">
+                  Next <ChevronRight size={13} />
+                </button>
               </div>
-            ))}
+            </div>
           </div>
         )}
       </div>

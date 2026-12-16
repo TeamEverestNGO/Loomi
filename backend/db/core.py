@@ -294,6 +294,7 @@ def init_db() -> None:
             recommend_student TEXT DEFAULT '',
             raw_markdown TEXT DEFAULT '',
             extracted_json TEXT DEFAULT '{}',
+            zoho_sync_status TEXT DEFAULT '{}',
             status TEXT DEFAULT 'queued',
             error_message TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
