@@ -9,3 +9,4 @@ pypdfium2>=4.30.0
 av>=11.0.0,<14.0.0
 faster-whisper>=1.1.0,<2.0.0
 mcp>=1.9.0,<2.0.0
+psycopg[binary]>=3.2.0

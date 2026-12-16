@@ -1,4 +1,4 @@
-"""SQLite connection management, schema initialization, migrations, and starter seeds."""
+"""Database connection management (PostgreSQL via DATABASE_URL or SQLite fallback), schema initialization, migrations, and starter seeds."""
 import os
 import sqlite3
 from pathlib import Path
@@ -6,7 +6,16 @@ from pathlib import Path
 DB_PATH = Path(os.getenv("CHANDRA_DB_PATH", Path(__file__).resolve().parent.parent.parent / "chandra.db"))
 
 
-def get_db() -> sqlite3.Connection:
+def is_postgres() -> bool:
+    url = os.getenv("DATABASE_URL", "").strip().lower()
+    return url.startswith("postgres://") or url.startswith("postgresql://")
+
+
+def get_db():
+    dsn = os.getenv("DATABASE_URL", "").strip()
+    if dsn.lower().startswith(("postgres://", "postgresql://")):
+        from backend.db.pg_compat import PgConnectionWrapper
+        return PgConnectionWrapper(dsn)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
@@ -350,6 +359,9 @@ def init_db() -> None:
         fr_cols = {r[1] for r in conn.execute("PRAGMA table_info(fee_request_extractions)").fetchall()}
         if "user_id" not in fr_cols:
             conn.execute("ALTER TABLE fee_request_extractions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        ce_cols = {r[1] for r in conn.execute("PRAGMA table_info(college_extractions)").fetchall()}
+        if "zoho_sync_status" not in ce_cols:
+            conn.execute("ALTER TABLE college_extractions ADD COLUMN zoho_sync_status TEXT DEFAULT '{}'")
 
         scols = {r[1] for r in conn.execute("PRAGMA table_info(skilled_models)").fetchall()}
         if "mcp_connector_ids" not in scols:

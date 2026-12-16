@@ -584,9 +584,25 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
           }
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" icon={FolderSync} loading={pushingZoho} onClick={() => handlePushZoho(r.id)}>
-                Push to Zoho
-              </Button>
+              {(() => {
+                const syncMap = r.zoho_sync_status || {};
+                const allSynced =
+                  ['family_background', 'parent_interview', 'student_interview', 'volunteer_feedback', 'final_interview'].every(
+                    (k) => syncMap[k]?.status === 'done' && syncMap[k]?.recordId,
+                  );
+                if (allSynced) {
+                  return (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-ok/30 bg-ok/10 px-2.5 py-1 text-[11px] font-semibold text-ok">
+                      <CheckCircle2 size={12} /> Synced to Zoho
+                    </span>
+                  );
+                }
+                return (
+                  <Button size="sm" icon={FolderSync} loading={pushingZoho} onClick={() => handlePushZoho(r.id)}>
+                    Push to Zoho
+                  </Button>
+                );
+              })()}
               <Button variant="outline" size="sm" icon={Code2} onClick={() => setShowRawJson((v) => !v)}>
                 {showRawJson ? 'Structured view' : 'Raw JSON'}
               </Button>

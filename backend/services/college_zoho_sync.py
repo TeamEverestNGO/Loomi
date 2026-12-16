@@ -519,8 +519,8 @@ def _apply_dynamic_mappings(extracted: dict[str, Any], section_key: str, payload
             payload[zoho_f] = val
 
 
-def push_college_to_zoho(row_id: int) -> dict[str, Any]:
-    """Push a college_extractions row to all 5 Zoho Creator Forms/Reports and save zoho_sync_status."""
+def push_college_to_zoho(row_id: int, *, force: bool = False) -> dict[str, Any]:
+    """Push a college_extractions row to all 5 Zoho Creator Forms/Reports once and save zoho_sync_status."""
     with get_db() as conn:
         row = conn.execute("SELECT * FROM college_extractions WHERE id = ?", (row_id,)).fetchone()
         pipe_row = conn.execute("SELECT push_to_zoho, schema_json FROM zoho_pipelines WHERE slug = 'college-model'").fetchone()
@@ -555,6 +555,9 @@ def push_college_to_zoho(row_id: int) -> dict[str, Any]:
     hdrs = _headers()
 
     for key, form, report, label in COLLEGE_SECTIONS:
+        prev = sync_status.get(key) or {}
+        if not force and prev.get("status") == "done" and str(prev.get("recordId") or "").strip():
+            continue
         mapper = _MAPPERS[key]
         payload = mapper(extracted, lookup_id)
         if dynamic_mappings:
