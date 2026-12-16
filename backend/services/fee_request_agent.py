@@ -4,6 +4,7 @@ on Zoho Creator report OCR_Active_Scholar_Fee_Request_Signup_Report and stores
 all extracted results in SQLite (fee_request_extractions).
 """
 import json
+import os
 import re
 import tempfile
 import threading
@@ -23,6 +24,20 @@ from backend.services.zoho_files import download_creator_file
 
 FEE_APP = "iatc-scholarship"
 FEE_REPORT = "OCR_Active_Scholar_Fee_Request_Signup_Report"
+FEE_EXTRACTION_REPORT = "OCR_Extraction_From_Report"
+FEE_EXTRACTION_FORM = os.getenv("ZOHO_FEE_EXTRACTION_FORM", "OCR_Extraction_Form")
+
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
+
+_VERIFICATION_RULES = (
+    "Follow this exact 2-step verification flow:\n"
+    "1. DOCUMENT RELEVANCE CHECK: If the uploaded image is missing, unreadable, or irrelevant to the required document type, "
+    "set status to \"Invalid Image\".\n"
+    "2. EXTRACTION & CHECKLIST VERIFICATION: If relevant, extract all required fields and verify them against the image "
+    "and student context. If all required details are accurately extracted and match the image, set status to the section's "
+    "Extracted status; if relevant but any value is incomplete, unclear, mismatched, or needs manual review, set status to \"Need to Review\".\n"
+    "Return ONLY valid JSON (no markdown fences or extra text)."
+)
 
 
 def _skill_ref(name: str, fallback_id: int) -> str:
@@ -93,6 +108,54 @@ def _download_workdrive_external(url: str, dest_dir: Path) -> Optional[tuple[str
         raise RuntimeError(str(last_err or "Could not locate downloadable file URL in WorkDrive page"))
 
 
+def _parse_json_obj(raw: str) -> dict[str, Any]:
+    txt = (raw or "").strip()
+    m = _JSON_FENCE_RE.search(txt)
+    if m:
+        txt = m.group(1).strip()
+    start, end = txt.find("{"), txt.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(txt[start : end + 1])
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return {}
+
+
+def _normalize_doc_status(section: str, raw_status: Any) -> str:
+    expected_ok = {"bank": "Extracted Bank", "bill": "Extracted Bill", "bonafide": "Extracted Bonafide"}[section]
+    s = str(raw_status or "").strip().lower()
+    if "invalid" in s or "reject" in s or "irrelevant" in s:
+        return "Invalid Image"
+    if "review" in s or "mismatch" in s or "incomplete" in s:
+        return "Need to Review"
+    if "extract" in s or "approv" in s or "valid" in s:
+        return expected_ok
+    return "Need to Review"
+
+
+def _rollup_ai_softcopy_status(doc_statuses: list[str]) -> str:
+    active = [s for s in doc_statuses if s and s != "Skipped"]
+    if not active:
+        return ""
+    if any(s == "Invalid Image" for s in active):
+        return "AI Soft Copy Rejected"
+    if any(s == "Need to Review" for s in active):
+        return "AI Need Review"
+    return "AI Soft Copy Approved"
+
+
+def _combined_status_text(bank_st: str, bill_st: str, bonafide_st: str) -> str:
+    parts = [
+        f"Bank: {bank_st or 'Skipped'}",
+        f"Bill: {bill_st or 'Skipped'}",
+        f"Bonafide: {bonafide_st or 'Skipped'}",
+    ]
+    return " | ".join(parts)
+
+
 def _run_skill_on_items(skill_name: str, fallback_id: int, items: list[tuple[str, bytes]], prompt: str) -> str:
     if not items:
         return ""
@@ -145,6 +208,16 @@ def upsert_fee_request(zoho_record_id: str, fields: dict) -> None:
         "bank_markdown": str(fields.get("bank_markdown") or ""),
         "bonafide_status": str(fields.get("bonafide_status") or "pending"),
         "bonafide_markdown": str(fields.get("bonafide_markdown") or ""),
+        "bank_json": json.dumps(fields.get("bank_json") or {}, ensure_ascii=False) if isinstance(fields.get("bank_json"), dict) else str(fields.get("bank_json") or "{}"),
+        "bill_json": json.dumps(fields.get("bill_json") or {}, ensure_ascii=False) if isinstance(fields.get("bill_json"), dict) else str(fields.get("bill_json") or "{}"),
+        "bonafide_json": json.dumps(fields.get("bonafide_json") or {}, ensure_ascii=False) if isinstance(fields.get("bonafide_json"), dict) else str(fields.get("bonafide_json") or "{}"),
+        "bank_doc_status": str(fields.get("bank_doc_status") or ""),
+        "bill_doc_status": str(fields.get("bill_doc_status") or ""),
+        "bonafide_doc_status": str(fields.get("bonafide_doc_status") or ""),
+        "ai_softcopy_status": str(fields.get("ai_softcopy_status") or ""),
+        "zoho_target_record_id": str(fields.get("zoho_target_record_id") or ""),
+        "zoho_push_status": str(fields.get("zoho_push_status") or ""),
+        "zoho_push_error": str(fields.get("zoho_push_error") or ""),
         "status": str(fields.get("status") or "queued"),
         "error_message": str(fields.get("error_message") or ""),
     }
@@ -206,41 +279,64 @@ def run_fee_request_agent(zoho_record_id: str, raw_record: Optional[dict] = None
         }
         upsert_fee_request(zoho_record_id, state)
 
-        def _bill_subagent() -> tuple[str, str]:
+        def _bill_subagent() -> tuple[str, str, dict[str, Any], str]:
             if not bill_paths:
-                return "skipped", ""
+                return "skipped", "", {}, "Skipped"
             items = []
             for p in bill_paths:
                 local = download_creator_file(p)
                 items.append((local.name, local.read_bytes()))
-            md = _run_skill_on_items(
-                "Bill Receipt", 6, items,
-                f"Extract all bill receipt line items, amounts, dates, and totals for Scholar {scholar_name} ({scholar_id}).",
+            prompt = (
+                f"Scholar context: {scholar_name} ({scholar_id}), College: {college_name or 'N/A'}, "
+                f"Course: {course_name or 'N/A'}, Year: {fees_year or 'N/A'}, Sem: {fees_sem or 'N/A'}.\n"
+                "Required document type: Fee / Payment Bill or Receipt.\n"
+                f"{_VERIFICATION_RULES}\n"
+                'Schema: {"status":"Extracted Bill"|"Need to Review"|"Invalid Image","reason":str,'
+                '"Bills_ID":str,"Bill_Belongs_sem":str,"Bill_Belongs_Course":str,"Bill_Belongs_colleg_name":str,'
+                '"Bill_Belongs_Date_of_Payment":str,"bill_amounts":[number],"markdown":str}'
             )
-            return "done", md
+            raw = _run_skill_on_items("Bill Receipt", 6, items, prompt)
+            parsed = _parse_json_obj(raw)
+            doc_st = _normalize_doc_status("bill", parsed.get("status")) if parsed else "Need to Review"
+            md = str(parsed.get("markdown") or raw or "").strip()
+            return "done", md, parsed, doc_st
 
-        def _bank_subagent() -> tuple[str, str]:
+        def _bank_subagent() -> tuple[str, str, dict[str, Any], str]:
             if not bank_link:
-                return "skipped", ""
+                return "skipped", "", {}, "Skipped"
             with tempfile.TemporaryDirectory() as td:
                 got = _download_workdrive_external(bank_link, Path(td))
                 if not got:
-                    return "skipped", ""
-                md = _run_skill_on_items(
-                    "Bank Passbook", 5, [got],
-                    f"Extract bank account holder, account number, IFSC, bank name, and branch for Scholar {scholar_name} ({scholar_id}).",
+                    return "skipped", "", {}, "Skipped"
+                prompt = (
+                    f"Scholar context: {scholar_name} ({scholar_id}).\n"
+                    "Required document type: Bank Passbook, Statement, or Account Details page.\n"
+                    f"{_VERIFICATION_RULES}\n"
+                    'Schema: {"status":"Extracted Bank"|"Need to Review"|"Invalid Image","reason":str,'
+                    '"Bank_Name":str,"Branch_Name":str,"IFSC_Code":str,"Account_No":str,"Holder_Name":str,"markdown":str}'
                 )
-                return "done", md
+                raw = _run_skill_on_items("Bank Passbook", 5, [got], prompt)
+                parsed = _parse_json_obj(raw)
+                doc_st = _normalize_doc_status("bank", parsed.get("status")) if parsed else "Need to Review"
+                md = str(parsed.get("markdown") or raw or "").strip()
+                return "done", md, parsed, doc_st
 
-        def _bonafide_subagent() -> tuple[str, str]:
+        def _bonafide_subagent() -> tuple[str, str, dict[str, Any], str]:
             if not bonafide_path:
-                return "skipped", ""
+                return "skipped", "", {}, "Skipped"
             local = download_creator_file(bonafide_path)
-            md = _run_skill_on_items(
-                "Bonafide", 10, [(local.name, local.read_bytes())],
-                f"Extract all Bonafide certificate fields and fee structure for Scholar {scholar_name} ({scholar_id}).",
+            prompt = (
+                f"Scholar context: {scholar_name} ({scholar_id}), College: {college_name or 'N/A'}, Course: {course_name or 'N/A'}.\n"
+                "Required document type: College/School Bonafide Certificate (and any attached Fee Structure).\n"
+                f"{_VERIFICATION_RULES}\n"
+                'Schema: {"status":"Extracted Bonafide"|"Need to Review"|"Invalid Image","reason":str,'
+                '"Bonafide_Details":str,"markdown":str}'
             )
-            return "done", md
+            raw = _run_skill_on_items("Bonafide", 10, [(local.name, local.read_bytes())], prompt)
+            parsed = _parse_json_obj(raw)
+            doc_st = _normalize_doc_status("bonafide", parsed.get("status")) if parsed else "Need to Review"
+            md = str(parsed.get("markdown") or parsed.get("Bonafide_Details") or raw or "").strip()
+            return "done", md, parsed, doc_st
 
         errors: list[str] = []
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -250,12 +346,21 @@ def run_fee_request_agent(zoho_record_id: str, raw_record: Optional[dict] = None
 
             for key, fut in (("bill", f_bill), ("bank", f_bank), ("bonafide", f_bona)):
                 try:
-                    st, md = fut.result()
+                    st, md, parsed, doc_st = fut.result()
                     state[f"{key}_status"] = st
                     state[f"{key}_markdown"] = md
+                    state[f"{key}_json"] = parsed
+                    state[f"{key}_doc_status"] = doc_st
                 except Exception as sub_err:
                     state[f"{key}_status"] = "error"
+                    state[f"{key}_doc_status"] = "Need to Review"
                     errors.append(f"{key}: {sub_err}")
+
+        state["ai_softcopy_status"] = _rollup_ai_softcopy_status([
+            state.get("bank_doc_status", ""),
+            state.get("bill_doc_status", ""),
+            state.get("bonafide_doc_status", ""),
+        ])
 
         statuses = [state["bill_status"], state["bank_status"], state["bonafide_status"]]
         if all(s in ("done", "skipped") for s in statuses) and any(s == "done" for s in statuses):
@@ -268,7 +373,11 @@ def run_fee_request_agent(zoho_record_id: str, raw_record: Optional[dict] = None
             state["status"] = "error"
         state["error_message"] = "; ".join(errors)
         upsert_fee_request(zoho_record_id, state)
-        print(f"[fee_request_agent] record={zoho_record_id} status={state['status']}", flush=True)
+        try:
+            push_fee_request_to_zoho(zoho_record_id)
+        except Exception as zerr:
+            db.log_error("fee_request_zoho", str(zerr), user_id=user_id, details=f"zoho_record_id={zoho_record_id}")
+        print(f"[fee_request_agent] record={zoho_record_id} status={state['status']} ai={state['ai_softcopy_status']}", flush=True)
     except Exception as exc:
         import traceback
         upsert_fee_request(zoho_record_id, {"user_id": user_id, "status": "error", "error_message": str(exc)})
@@ -333,6 +442,11 @@ def list_fee_request_dashboard(limit: int = 500, user_id: Optional[int] = None) 
                 d["bill_files"] = json.loads(d.get("bill_files_json") or "[]")
             except Exception:
                 d["bill_files"] = []
+            for jkey in ("bank_json", "bill_json", "bonafide_json"):
+                try:
+                    d[jkey] = json.loads(d.get(jkey) or "{}")
+                except Exception:
+                    d[jkey] = {}
             rows.append(d)
 
         counts = {"total": 0, "completed": 0, "partial": 0, "running": 0, "queued": 0, "error": 0}
@@ -353,3 +467,116 @@ def delete_fee_request_record(zoho_record_id: str, user_id: Optional[int] = None
         else:
             cur = conn.execute("DELETE FROM fee_request_extractions WHERE zoho_record_id = ?", (zoho_record_id,))
         return cur.rowcount > 0
+
+
+def _build_zoho_fee_payload(rec: dict[str, Any]) -> dict[str, Any]:
+    bank = rec.get("bank_json") if isinstance(rec.get("bank_json"), dict) else json.loads(rec.get("bank_json") or "{}")
+    bill = rec.get("bill_json") if isinstance(rec.get("bill_json"), dict) else json.loads(rec.get("bill_json") or "{}")
+    bona = rec.get("bonafide_json") if isinstance(rec.get("bonafide_json"), dict) else json.loads(rec.get("bonafide_json") or "{}")
+
+    payload: dict[str, Any] = {}
+    for k in ("Bank_Name", "Branch_Name", "IFSC_Code", "Account_No", "Holder_Name"):
+        v = str(bank.get(k) or "").strip()
+        if v:
+            payload[k] = v
+
+    for k in ("Bills_ID", "Bill_Belongs_sem", "Bill_Belongs_Course", "Bill_Belongs_colleg_name", "Bill_Belongs_Date_of_Payment"):
+        v = str(bill.get(k) or "").strip()
+        if v:
+            payload[k] = v
+
+    amounts = bill.get("bill_amounts") if isinstance(bill.get("bill_amounts"), list) else []
+    for idx in range(1, 11):
+        val = bill.get(f"Bill{idx}_Amount")
+        if val is None and idx - 1 < len(amounts):
+            val = amounts[idx - 1]
+        if val is not None and str(val).strip() != "":
+            payload[f"Bill{idx}_Amount"] = str(val).strip()
+
+    bonafide_details = str(bona.get("Bonafide_Details") or rec.get("bonafide_markdown") or "").strip()
+    if bonafide_details:
+        payload["Bonafide_Details"] = bonafide_details[:5000]
+
+    status_text = _combined_status_text(
+        str(rec.get("bank_doc_status") or ""),
+        str(rec.get("bill_doc_status") or ""),
+        str(rec.get("bonafide_doc_status") or ""),
+    )
+    if status_text:
+        payload["Status"] = status_text
+    if rec.get("ai_softcopy_status"):
+        payload["Ai_softcopy_status"] = str(rec["ai_softcopy_status"])
+    return payload
+
+
+def push_fee_request_to_zoho(zoho_record_id: str, *, force: bool = False) -> dict[str, Any]:
+    """Push extracted Bank, Bill, Bonafide, Status, and Ai_softcopy_status to Zoho Creator OCR_Extraction_From_Report once."""
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM fee_request_extractions WHERE zoho_record_id = ?", (zoho_record_id,)).fetchone()
+    if not row:
+        raise ValueError(f"Fee Request {zoho_record_id} not found")
+    rec = dict(row)
+    if not force and rec.get("zoho_push_status") == "done" and str(rec.get("zoho_target_record_id") or "").strip():
+        return {"ok": True, "skipped": True, "zoho_target_record_id": rec["zoho_target_record_id"]}
+
+    payload = _build_zoho_fee_payload(rec)
+    base, owner, _ = _zoho_base()
+    hdrs = _zoho_headers()
+
+    target_id = str(rec.get("zoho_target_record_id") or "").strip()
+    if not target_id:
+        scholar_id = str(rec.get("scholar_id") or "").strip()
+        for crit in ([f'ID=={zoho_record_id}'] + ([f'Scholar_ID=="{scholar_id}"'] if scholar_id else [])):
+            try:
+                sr = httpx.get(
+                    f"{base}/creator/v2.1/data/{owner}/{FEE_APP}/report/{FEE_EXTRACTION_REPORT}",
+                    headers=hdrs,
+                    params={"criteria": crit},
+                    timeout=25,
+                )
+                if sr.status_code == 200:
+                    data = sr.json().get("data") or []
+                    if data and data[0].get("ID"):
+                        target_id = str(data[0]["ID"])
+                        break
+            except Exception:
+                pass
+
+    try:
+        if target_id:
+            r = httpx.patch(
+                f"{base}/creator/v2.1/data/{owner}/{FEE_APP}/report/{FEE_EXTRACTION_REPORT}/{target_id}",
+                headers=hdrs,
+                json={"data": payload},
+                timeout=30,
+            )
+            if r.status_code >= 400:
+                raise RuntimeError(f"PATCH {FEE_EXTRACTION_REPORT}/{target_id} -> {r.status_code}: {r.text[:240]}")
+        else:
+            create_payload = dict(payload)
+            if rec.get("scholar_id"):
+                create_payload.setdefault("Scholar_ID", rec["scholar_id"])
+            r = httpx.post(
+                f"{base}/creator/v2.1/data/{owner}/{FEE_APP}/form/{FEE_EXTRACTION_FORM}",
+                headers=hdrs,
+                json={"data": create_payload},
+                timeout=30,
+            )
+            if r.status_code >= 400:
+                raise RuntimeError(f"POST {FEE_EXTRACTION_FORM} -> {r.status_code}: {r.text[:240]}")
+            target_id = str((r.json().get("data") or {}).get("ID") or "")
+
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE fee_request_extractions SET zoho_target_record_id = ?, zoho_push_status = 'done', zoho_push_error = '', updated_at = CURRENT_TIMESTAMP WHERE zoho_record_id = ?",
+                (target_id, zoho_record_id),
+            )
+        return {"ok": True, "zoho_target_record_id": target_id}
+    except Exception as exc:
+        err = str(exc)[:400]
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE fee_request_extractions SET zoho_push_status = 'error', zoho_push_error = ?, updated_at = CURRENT_TIMESTAMP WHERE zoho_record_id = ?",
+                (err, zoho_record_id),
+            )
+        raise

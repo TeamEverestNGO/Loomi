@@ -6,12 +6,26 @@ from pathlib import Path
 DB_PATH = Path(os.getenv("CHANDRA_DB_PATH", Path(__file__).resolve().parent.parent.parent / "chandra.db"))
 
 
+def _ensure_env() -> None:
+    if os.getenv("DATABASE_URL"):
+        return
+    env_file = Path(__file__).resolve().parent.parent.parent / ".env"
+    if env_file.is_file():
+        for raw in env_file.read_text().splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
 def is_postgres() -> bool:
+    _ensure_env()
     url = os.getenv("DATABASE_URL", "").strip().lower()
     return url.startswith("postgres://") or url.startswith("postgresql://")
 
 
 def get_db():
+    _ensure_env()
     dsn = os.getenv("DATABASE_URL", "").strip()
     if dsn.lower().startswith(("postgres://", "postgresql://")):
         from backend.db.pg_compat import PgConnectionWrapper
@@ -260,6 +274,16 @@ def init_db() -> None:
             bank_markdown TEXT DEFAULT '',
             bonafide_status TEXT DEFAULT 'pending',
             bonafide_markdown TEXT DEFAULT '',
+            bank_json TEXT DEFAULT '{}',
+            bill_json TEXT DEFAULT '{}',
+            bonafide_json TEXT DEFAULT '{}',
+            bank_doc_status TEXT DEFAULT '',
+            bill_doc_status TEXT DEFAULT '',
+            bonafide_doc_status TEXT DEFAULT '',
+            ai_softcopy_status TEXT DEFAULT '',
+            zoho_target_record_id TEXT DEFAULT '',
+            zoho_push_status TEXT DEFAULT '',
+            zoho_push_error TEXT DEFAULT '',
             status TEXT DEFAULT 'queued',
             error_message TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -357,8 +381,21 @@ def init_db() -> None:
         if "user_id" not in hv_cols:
             conn.execute("ALTER TABLE home_visit_extractions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
         fr_cols = {r[1] for r in conn.execute("PRAGMA table_info(fee_request_extractions)").fetchall()}
-        if "user_id" not in fr_cols:
-            conn.execute("ALTER TABLE fee_request_extractions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        for col, ddl in [
+            ("user_id", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+            ("bank_json", "TEXT DEFAULT '{}'"),
+            ("bill_json", "TEXT DEFAULT '{}'"),
+            ("bonafide_json", "TEXT DEFAULT '{}'"),
+            ("bank_doc_status", "TEXT DEFAULT ''"),
+            ("bill_doc_status", "TEXT DEFAULT ''"),
+            ("bonafide_doc_status", "TEXT DEFAULT ''"),
+            ("ai_softcopy_status", "TEXT DEFAULT ''"),
+            ("zoho_target_record_id", "TEXT DEFAULT ''"),
+            ("zoho_push_status", "TEXT DEFAULT ''"),
+            ("zoho_push_error", "TEXT DEFAULT ''"),
+        ]:
+            if col not in fr_cols:
+                conn.execute(f"ALTER TABLE fee_request_extractions ADD COLUMN {col} {ddl}")
         ce_cols = {r[1] for r in conn.execute("PRAGMA table_info(college_extractions)").fetchall()}
         if "zoho_sync_status" not in ce_cols:
             conn.execute("ALTER TABLE college_extractions ADD COLUMN zoho_sync_status TEXT DEFAULT '{}'")

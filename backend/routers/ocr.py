@@ -445,6 +445,11 @@ def remove_home_visit(applicant_id: str, user_and_key=Depends(require_user)):
     return {"ok": True}
 
 
+@router.api_route("/zoho/fee-request", methods=["GET", "HEAD"])
+def verify_zoho_fee_request_webhook():
+    return {"ok": True, "webhook": "fee-request"}
+
+
 @router.post("/zoho/fee-request")
 async def trigger_zoho_fee_request(
     request: Request,
@@ -465,7 +470,20 @@ async def trigger_zoho_fee_request(
         except Exception:
             pass
 
-    zoho_rec_id = str(body.get("zoho_record_id") or body.get("record_id") or body.get("ID") or "").strip()
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    qp = request.query_params
+    zoho_rec_id = str(
+        data.get("zoho_record_id")
+        or data.get("record_id")
+        or data.get("ID")
+        or body.get("zoho_record_id")
+        or body.get("record_id")
+        or body.get("ID")
+        or qp.get("zoho_record_id")
+        or qp.get("record_id")
+        or qp.get("ID")
+        or ""
+    ).strip()
     from backend.services.fee_request_agent import run_fee_request_agent, sync_new_fee_requests, upsert_fee_request
 
     if zoho_rec_id:
@@ -509,6 +527,18 @@ def rerun_fee_request(zoho_record_id: str, background_tasks: BackgroundTasks, us
     upsert_fee_request(zoho_record_id, {"user_id": user["id"], "status": "queued", "error_message": ""})
     background_tasks.add_task(run_fee_request_agent, zoho_record_id, None, user["id"])
     return {"ok": True, "status": "queued", "zoho_record_id": zoho_record_id}
+
+
+@router.post("/fee-requests/{zoho_record_id}/push-zoho")
+def push_fee_request_zoho(zoho_record_id: str, user_and_key=Depends(require_user)):
+    """Push Fee Request extracted fields & Ai_softcopy_status to Zoho Creator OCR_Extraction_From_Report."""
+    from backend.services.fee_request_agent import push_fee_request_to_zoho
+    try:
+        return push_fee_request_to_zoho(zoho_record_id)
+    except ValueError as err:
+        raise HTTPException(status_code=404, detail=str(err))
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=str(err))
 
 
 @router.delete("/fee-requests/{zoho_record_id}")
@@ -678,6 +708,11 @@ def remove_home_visit(applicant_id: str, user_and_key=Depends(require_user)):
     return {"ok": True}
 
 
+@router.api_route("/zoho/fee-request", methods=["GET", "HEAD"])
+def verify_zoho_fee_request_webhook():
+    return {"ok": True, "webhook": "fee-request"}
+
+
 @router.post("/zoho/fee-request")
 async def trigger_zoho_fee_request(
     request: Request,
@@ -698,7 +733,20 @@ async def trigger_zoho_fee_request(
         except Exception:
             pass
 
-    zoho_rec_id = str(body.get("zoho_record_id") or body.get("record_id") or body.get("ID") or "").strip()
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    qp = request.query_params
+    zoho_rec_id = str(
+        data.get("zoho_record_id")
+        or data.get("record_id")
+        or data.get("ID")
+        or body.get("zoho_record_id")
+        or body.get("record_id")
+        or body.get("ID")
+        or qp.get("zoho_record_id")
+        or qp.get("record_id")
+        or qp.get("ID")
+        or ""
+    ).strip()
     from backend.services.fee_request_agent import run_fee_request_agent, sync_new_fee_requests, upsert_fee_request
 
     if zoho_rec_id:
@@ -742,6 +790,18 @@ def rerun_fee_request(zoho_record_id: str, background_tasks: BackgroundTasks, us
     upsert_fee_request(zoho_record_id, {"user_id": user["id"], "status": "queued", "error_message": ""})
     background_tasks.add_task(run_fee_request_agent, zoho_record_id, None, user["id"])
     return {"ok": True, "status": "queued", "zoho_record_id": zoho_record_id}
+
+
+@router.post("/fee-requests/{zoho_record_id}/push-zoho")
+def push_fee_request_zoho(zoho_record_id: str, user_and_key=Depends(require_user)):
+    """Push Fee Request extracted fields & Ai_softcopy_status to Zoho Creator OCR_Extraction_From_Report."""
+    from backend.services.fee_request_agent import push_fee_request_to_zoho
+    try:
+        return push_fee_request_to_zoho(zoho_record_id)
+    except ValueError as err:
+        raise HTTPException(status_code=404, detail=str(err))
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=str(err))
 
 
 @router.delete("/fee-requests/{zoho_record_id}")

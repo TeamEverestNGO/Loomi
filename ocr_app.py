@@ -9,8 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-import db
 from backend.config import CORS_ORIGINS, HOST, PORT, STATIC_DIR, load_models
+import db
 from backend.routers import admin, audio, auth, dots, extractions, keys, mcp, ocr, pipelines, skills, training, v1
 
 app = FastAPI(title="Chandra OCR 2 Intelligence Platform")

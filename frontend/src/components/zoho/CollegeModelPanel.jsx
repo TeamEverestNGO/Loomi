@@ -430,9 +430,6 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
       <Button variant="outline" size="sm" icon={Upload} loading={uploading} onClick={() => fileRef.current?.click()}>
         Upload PDF / Images
       </Button>
-      <Button size="sm" icon={FolderSync} loading={syncing} onClick={handleSync}>
-        Sync WorkDrive
-      </Button>
     </div>
   );
 
