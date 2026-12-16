@@ -10,6 +10,7 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: ${BACKEND_PORT:-8091}
+      DATABASE_URL: ${DATABASE_URL:-}
       CHANDRA_DB_PATH: /app/data/chandra.db
       HF_HOME: /app/hf-cache
       XDG_CACHE_HOME: /app/hf-cache
@@ -44,6 +45,9 @@ services:
     volumes:
       - chandra_data:/app/data
       - whisper_cache:/app/hf-cache
+    networks:
+      - default
+      - supabase_loomi_net
     healthcheck:
       test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\") or \"8091\"}/api/models', timeout=8)"]
       interval: 15s
@@ -73,3 +77,7 @@ services:
 volumes:
   chandra_data:
   whisper_cache:
+
+networks:
+  supabase_loomi_net:
+    external: true
