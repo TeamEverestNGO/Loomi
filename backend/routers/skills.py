@@ -11,7 +11,7 @@ router = APIRouter(prefix="/api/skills", tags=["skills"])
 @router.get("")
 def list_skills(user_and_key=Depends(require_user)):
     user, _ = user_and_key
-    return db.list_skilled_models(user["id"])
+    return db.list_skilled_models(user["id"], user_email=user.get("email") or "")
 
 
 @router.post("")
@@ -28,6 +28,8 @@ def create_skill(req: SkillRequest, user_and_key=Depends(require_user)):
         knowledge_base=(req.knowledge_base or "").strip(),
         web_search_default=bool(req.web_search_default),
         mcp_connector_ids=list(req.mcp_connector_ids or []),
+        is_shared=bool(req.is_shared),
+        shared_with=list(req.shared_with or []),
     )
 
 
@@ -47,6 +49,8 @@ def update_skill(skill_id: int, req: SkillRequest, user_and_key=Depends(require_
         knowledge_base=(req.knowledge_base or "").strip(),
         web_search_default=bool(req.web_search_default),
         mcp_connector_ids=list(req.mcp_connector_ids or []),
+        is_shared=bool(req.is_shared),
+        shared_with=list(req.shared_with or []),
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Skilled model not found or access denied")

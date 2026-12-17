@@ -328,6 +328,7 @@ def call_ollama_vision_batch(
     sys_prompt: str,
     prompt_text: str,
     chosen: str,
+    think: bool = False,
 ) -> Optional[tuple[str, int, int]]:
     """Send a batch of images to an Ollama vision model."""
     b64_images: list[str] = []
@@ -345,20 +346,23 @@ def call_ollama_vision_batch(
             return None
 
         t0 = time.time()
+        opts = {"temperature": 0, "num_ctx": 16384}
+        if think:
+            opts["num_predict"] = 4096
         res = requests.post(
             f"{OLLAMA_URL}/api/chat",
             json={
                 "model": chosen,
                 "stream": False,
-                "think": False,
+                "think": think,
                 "keep_alive": "30m",
-                "options": {"temperature": 0, "num_ctx": 16384},
+                "options": opts,
                 "messages": [
                     {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": prompt_text, "images": b64_images},
                 ],
             },
-            timeout=90,
+            timeout=300,
         )
         if res.status_code == 200:
             data = res.json()
@@ -406,7 +410,7 @@ def run_direct_vision(
     def _one_image(idx_pair: tuple[int, tuple[str, Path]]) -> tuple[int, str, Optional[str], int, int]:
         idx, (fname, p) = idx_pair
         t_img = time.time()
-        res = call_ollama_vision_batch([p], sys_prompt, f"Source image: {fname}\n{prompt_text}", chosen)
+        res = call_ollama_vision_batch([p], sys_prompt, f"Source image: {fname}\n{prompt_text}", chosen, think=False)
         if not res:
             return idx, fname, None, 0, 0
         txt, i_tok, o_tok = res

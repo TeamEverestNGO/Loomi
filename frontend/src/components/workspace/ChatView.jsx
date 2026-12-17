@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ParticleAgent } from '../brand/ParticleAgent';
 import Composer from './Composer';
 import { parseCached } from '../../lib/parse';
 import { isAudioOrVideoFile } from '../../lib/mediaFiles';
@@ -454,13 +455,33 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
   const hasMainOutput = !!active && !!body && (active.status === 'done' || active.status === 'running');
   const lastAssistantId = [...followUps].reverse().find((m) => m.role === 'assistant')?.id;
   const runRetry = conversation.retryable && onRetry ? onRetry : null;
+  const isAgentBusy =
+    asking ||
+    active?.status === 'running' ||
+    active?.status === 'queued' ||
+    followUps.some((m) => m.status === 'running');
+  const isAgentError =
+    !isAgentBusy &&
+    (active?.status === 'error' || followUps[followUps.length - 1]?.status === 'error');
+  const agentState = isAgentBusy
+    ? (images.length > 0 || scanning || active?.isExtraction ? 'reading' : 'thinking')
+    : isAgentError
+      ? 'error'
+      : 'idle';
 
   return (
-    <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 bg-canvas/25 backdrop-blur-md">
+    <div ref={rootRef} className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas/25 backdrop-blur-md">
+      <div
+        aria-hidden
+        className={`pointer-events-none absolute inset-0 z-0 transition-all duration-700 ${
+          isAgentBusy ? 'opacity-55 blur-[2.5px] scale-100' : 'opacity-15 blur-[5px] scale-[0.98]'
+        }`}>
+        <ParticleAgent state={agentState} followCursor={!isAgentBusy} className="h-full w-full" />
+      </div>
       <style>{KEYFRAMES + RESPONSE_CSS}</style>
       {lightboxSrc && <Lightbox src={lightboxSrc} alt={conversation.filename} onClose={() => setLightboxSrc('')} />}
 
-      <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${openArt && panelExpanded && wide ? 'hidden' : ''}`}>
+      <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 flex-col ${openArt && panelExpanded && wide ? 'hidden' : ''}`}>
         <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-5 sm:px-6">
             {(conversation.createdAt || conversation.isApi) && (

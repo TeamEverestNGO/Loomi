@@ -8,6 +8,8 @@ import Modal, { ModalBody, ModalFooter, isModalOpen } from '../ui/Modal';
 import { ago, parseDate } from '../admin/adminHelpers';
 import { useExtractionData, useListView } from './useExtractionData';
 import { HeroSummary } from './ExtractionKit';
+import ExtractionTable from './ExtractionTable';
+import ZohoBentoDashboard from './ZohoBentoDashboard';
 import {
   Avatar, BarList, Card, DailyChart, DataTable, DetailHeader, EmptyState, ErrorBanner, ExternalLinkChip, Field, FieldGrid,
   KpiCard, KpiGrid, LinkAll, ListToolbar, OutputBlock, Page, RecordList, RecordRow, SectionCard, SelectionBar, Skeleton,
@@ -415,37 +417,46 @@ export default function HomeVisitPanel({ tab = 'dashboard', setTab, notify }) {
   /* ── extractions list ── */
   if (tab === 'extractions') {
     return (
-      <Page>
-        <ListToolbar view={view} placeholder="Search student, ID, volunteer, Zoho…"
+      <>
+        <ExtractionTable
+          view={view}
+          placeholder="Search student, ID, volunteer, Zoho…"
           onExport={() => downloadCsv('home_visit_extractions.csv', CSV_COLS, view.all)}
           filters={[
             { id: 'all', label: 'All', count: stats.total },
             { id: 'synced', label: 'Synced', count: stats.synced },
             { id: 'in_progress', label: 'In progress', count: stats.in_progress },
             { id: 'error', label: 'Failed', count: stats.error },
-          ]} />
-        <ErrorBanner>{error}</ErrorBanner>
-        <SelectionBar count={checked.size} onClear={() => setChecked(new Set())}>
-          <Button variant="outline" size="sm" icon={Send} loading={bulkBusy} onClick={bulkPush}>Push {checked.size} to Zoho</Button>
-          <Button variant="outline" size="sm" icon={Download} onClick={() => downloadCsv('home_visit_extractions.csv', CSV_COLS, records.filter((r) => checked.has(r.applicant_id)))}>Export selected</Button>
-        </SelectionBar>
-        <DataTable rows={view.rows} rowKey={(r) => r.applicant_id} view={view} loading={loading}
-          selectable selected={checked} onSelectedChange={setChecked} onRowClick={(r) => setSelectedId(r.applicant_id)}
+          ]}
+          error={error}
+          rowKey={(r) => r.applicant_id}
+          loading={loading}
+          selectable
+          selected={checked}
+          onSelectedChange={setChecked}
+          selectionActions={
+            <>
+              <Button variant="outline" size="sm" icon={Send} loading={bulkBusy} onClick={bulkPush}>Push {checked.size} to Zoho</Button>
+              <Button variant="outline" size="sm" icon={Download} onClick={() => downloadCsv('home_visit_extractions.csv', CSV_COLS, records.filter((r) => checked.has(r.applicant_id)))}>Export selected</Button>
+            </>
+          }
+          onRowClick={(r) => setSelectedId(r.applicant_id)}
           empty={records.length ? <p className="px-4 py-10 text-center text-xs text-muted">Nothing matches your search or filter. Clear the filter to see all {records.length} extractions.</p> : emptyState}
           columns={[
             { key: 'student_full_name', header: 'Student', primary: true },
             { key: 'applicant_id', header: 'Applicant ID', mono: true, render: (r) => r.display_applicant_id || r.applicant_id },
             { key: 'volunteer_name', header: 'Volunteer', muted: true },
             { key: 'date_of_visit', header: 'Visit date', mono: true, muted: true },
-            { key: 'recommend_student', header: 'Recommend', render: (r) => <YesNoPill value={r.recommend_student} /> },
+            { key: 'recommend_student', header: 'Recommend', render: (r) => <YesNoPill quiet value={r.recommend_student} /> },
             { key: 'zoho_record_id', header: 'Zoho target', mono: true, muted: true, render: (r) => r.zoho_record_id ? (
               <a href={r.zoho_urls?.target_report} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-accent hover:underline">{r.zoho_record_id} <ExternalLink size={11} /></a>
             ) : '—' },
-            { key: 'status', header: 'Status', render: (r) => <StatusPill status={r.status} /> },
+            { key: 'status', header: 'Status', render: (r) => <StatusPill quiet status={r.status} /> },
             { key: 'updated_at', header: 'Updated', muted: true, render: (r) => ago(r.updated_at, Date.now()) },
-          ]} />
+          ]}
+        />
         {deleteModal}
-      </Page>
+      </>
     );
   }
 
@@ -475,32 +486,41 @@ export default function HomeVisitPanel({ tab = 'dashboard', setTab, notify }) {
         </div>
       )}
 
-      <HeroSummary title="Home Visit overview" rate={stats.success_rate}
-        subtitle={`${stats.total} visits extracted · ${stats.synced} synced to Zoho`}
-        stats={[{ label: 'synced', value: stats.synced, tone: 'ok' }, { label: 'in progress', value: stats.in_progress, tone: 'marker' }, { label: 'failed', value: stats.error, tone: 'danger' }]} />
-      <KpiGrid>
-        <KpiCard label="Total triggered" value={stats.total} icon={GraduationCap} hint="Via Zoho Creator webhook" onClick={() => showList('all')} />
-        <KpiCard label="Synced to Zoho" value={stats.synced} icon={CheckCircle2} tone="ok" progress={stats.success_rate || 0} hint={`${stats.success_rate}% success rate`} onClick={() => showList('synced')} />
-        <KpiCard label="In progress" value={stats.in_progress} icon={Clock} tone="marker" hint="Queued or extracting PDF" onClick={() => showList('in_progress')} />
-        <KpiCard label="Failed" value={stats.error} icon={AlertTriangle} tone="danger" hint="Open a row to inspect and retry" onClick={() => showList('error')} />
-      </KpiGrid>
-
-      <div className="grid gap-5 lg:grid-cols-3">
-        <Card title="Extractions per day" hint="Last 14 days · red = failed" className="lg:col-span-2"><DailyChart items={records} /></Card>
-        <Card title="Pipeline" hint="Where every record is right now"><StatusBreakdown rows={breakdown} onSelect={(k) => showList(filterOf[k])} /></Card>
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-3">
-        <Card title="Recommendation" hint="Volunteer verdict (8.2)">
-          <BarList rows={recs} max={records.length} tone={(k) => (k.toLowerCase() === 'yes' ? 'ok' : k.toLowerCase() === 'no' ? 'danger' : 'marker')} empty="No answers extracted yet." />
-          <div className="mt-4 flex flex-wrap gap-1.5 border-t border-line/50 pt-3 text-[11px] font-semibold">
-            <span className="rounded-full border border-marker/30 bg-marker/10 px-2.5 py-0.5 text-marker">Has loans: {withLoans}</span>
-            <span className="rounded-full border border-danger/30 bg-danger/10 px-2.5 py-0.5 text-danger">Health issues: {healthYes}</span>
-          </div>
-        </Card>
-        <Card title="Housing" hint="Ownership and type of home"><BarList rows={[...housing, ...homes]} max={records.length} empty="No housing answers extracted yet." /></Card>
-        <Card title="Top volunteers" hint="Home visits submitted"><BarList rows={volunteers} max={volunteers[0]?.[1] || 1} tone="ok" empty="No volunteer names extracted yet." /></Card>
-      </div>
+      <ZohoBentoDashboard
+        records={records}
+        totalCount={stats.total || 0}
+        successRate={stats.success_rate || 0}
+        issuesCount={stats.error || 0}
+        totalLabel="Total visits"
+        subtitle="Via Zoho Creator webhook"
+        okStatuses={['synced', 'done', 'completed']}
+        badStatuses={['error', 'failed']}
+        chips={[
+          { key: 'synced', label: 'Synced', n: stats.synced || 0, dot: 'bg-ok' },
+          { key: 'in_progress', label: 'In progress', n: stats.in_progress || 0, dot: 'bg-marker' },
+          { key: 'error', label: 'Failed', n: stats.error || 0, dot: 'bg-danger' },
+        ]}
+        treemapTitle="Home visit verdicts"
+        treemapTabs={[
+          { id: 'status', label: 'Sync Status', getValue: (r) => r.status || 'pending' },
+          {
+            id: 'recommend',
+            label: 'Recommend',
+            getValue: (r) => {
+              const v = String(r.recommend || '').trim().toLowerCase();
+              if (v === 'yes') return 'Approved';
+              if (v === 'no') return 'Rejected';
+              return 'Review';
+            },
+          },
+        ]}
+        groupTitle="Home visits by"
+        dims={[
+          { label: 'Volunteer', getValue: (r) => r.volunteer_name || 'Unspecified' },
+          { label: 'Housing', getValue: (r) => r.house_ownership || 'Unspecified' },
+        ]}
+        onShowList={showList}
+      />
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card title="Needs attention" hint="Failed, or extracted but not pushed to Zoho">

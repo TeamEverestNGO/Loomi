@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from backend.db.core import DB_PATH, get_db
+from backend.db.core import DB_PATH, get_db, is_postgres
 
 MAX_ROWS = 500
 BACKUP_DIR = DB_PATH.parent / "data" / "db_backups"
@@ -32,7 +32,75 @@ def _q(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
+def _describe_schema_pg() -> dict:
+    with get_db() as conn:
+        objs = conn.execute(
+            "SELECT table_type, table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_type IN ('BASE TABLE', 'VIEW') "
+            "ORDER BY table_type, table_name"
+        ).fetchall()
+        tables = []
+        for o in objs:
+            name = o["table_name"]
+            typ = "view" if o["table_type"] == "VIEW" else "table"
+            pk_rows = conn.execute(
+                "SELECT kcu.column_name FROM information_schema.table_constraints tc "
+                "JOIN information_schema.key_column_usage kcu "
+                "ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema "
+                "WHERE tc.table_schema = 'public' AND tc.table_name = ? AND tc.constraint_type = 'PRIMARY KEY'",
+                (name,),
+            ).fetchall()
+            pk_cols = {r["column_name"] for r in pk_rows}
+            col_rows = conn.execute(
+                "SELECT ordinal_position, column_name, data_type, is_nullable, column_default "
+                "FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ? "
+                "ORDER BY ordinal_position",
+                (name,),
+            ).fetchall()
+            cols = [
+                {
+                    "cid": int(c["ordinal_position"]) - 1,
+                    "name": c["column_name"],
+                    "type": c["data_type"] or "",
+                    "notnull": c["is_nullable"] == "NO",
+                    "default": c["column_default"],
+                    "pk": 1 if c["column_name"] in pk_cols else 0,
+                }
+                for c in col_rows
+            ]
+            fk_rows = conn.execute(
+                "SELECT kcu.column_name AS from_col, ccu.table_name AS to_table, ccu.column_name AS to_col "
+                "FROM information_schema.table_constraints tc "
+                "JOIN information_schema.key_column_usage kcu "
+                "ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema "
+                "JOIN information_schema.constraint_column_usage ccu "
+                "ON tc.constraint_name = ccu.constraint_name AND tc.table_schema = ccu.table_schema "
+                "WHERE tc.table_schema = 'public' AND tc.table_name = ? AND tc.constraint_type = 'FOREIGN KEY'",
+                (name,),
+            ).fetchall()
+            fks = [{"from": f["from_col"], "table": f["to_table"], "to": f["to_col"]} for f in fk_rows]
+            idx_rows = conn.execute(
+                "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ?",
+                (name,),
+            ).fetchall()
+            idx = [
+                {"name": i["indexname"], "unique": "UNIQUE INDEX" in (i["indexdef"] or "").upper(), "columns": []}
+                for i in idx_rows
+            ]
+            try:
+                count = conn.execute(f"SELECT count(*) AS cnt FROM {_q(name)}").fetchone()["cnt"]
+            except Exception:
+                count = None
+            tables.append({
+                "name": name, "type": typ, "sql": "", "columns": cols,
+                "foreign_keys": fks, "indexes": idx, "row_count": count, "core": name in CORE_TABLES,
+            })
+    return {"ok": True, "database": "postgres", "tables": tables}
+
+
 def describe_schema() -> dict:
+    if is_postgres():
+        return _describe_schema_pg()
     with get_db() as conn:
         objs = conn.execute(
             "SELECT type, name, sql FROM sqlite_master "
@@ -84,7 +152,9 @@ def _guard(sql: str) -> None:
         raise ValueError("ATTACH / DETACH / VACUUM INTO are not allowed.")
 
 
-def _backup() -> str:
+def _backup() -> str | None:
+    if is_postgres():
+        return None
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     dest = BACKUP_DIR / f"chandra-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
     src = sqlite3.connect(str(DB_PATH), timeout=30.0)
@@ -126,9 +196,25 @@ def valid_identifier(name: str) -> bool:
     return bool(_IDENT_RE.match(name or ""))
 
 
-def _table_meta(conn: sqlite3.Connection, table: str) -> list[dict]:
+def _table_meta(conn, table: str) -> list[dict]:
     if not valid_identifier(table):
         raise ValueError("Invalid table name")
+    if is_postgres():
+        row = conn.execute(
+            "SELECT table_type FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_type IN ('BASE TABLE','VIEW') AND table_name = ?",
+            (table,),
+        ).fetchone()
+        if not row:
+            raise ValueError(f"Table '{table}' not found")
+        return [
+            {"name": r["column_name"], "type": r["data_type"]}
+            for r in conn.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position",
+                (table,),
+            ).fetchall()
+        ]
     row = conn.execute(
         "SELECT type FROM sqlite_master WHERE type IN ('table','view') AND name = ?",
         (table,),
@@ -160,9 +246,12 @@ def list_table_rows(
             where_sql = f"WHERE ({likes})"
             params.extend([f"%{q_str}%"] * len(col_names))
 
-        order_col = sort_col if sort_col in col_names else ("id" if "id" in col_names else "rowid")
+        pg = is_postgres()
+        fallback_col = col_names[0] if (pg and col_names) else "rowid"
+        order_col = sort_col if sort_col in col_names else ("id" if "id" in col_names else fallback_col)
         order_expr = _q(order_col) if order_col in col_names else "rowid"
-        total = conn.execute(f"SELECT count(*) FROM {_q(table)} {where_sql}", params).fetchone()[0]
+        total_row = conn.execute(f"SELECT count(*) AS cnt FROM {_q(table)} {where_sql}", params).fetchone()
+        total = total_row["cnt"] if isinstance(total_row, dict) or hasattr(total_row, "keys") else total_row[0]
 
         if table == "extractions":
             sql = (
@@ -180,7 +269,8 @@ def list_table_rows(
                     f"ORDER BY e.{order_expr} {direction} LIMIT ? OFFSET ?"
                 )
         else:
-            sql = f"SELECT rowid AS _rowid, * FROM {_q(table)} {where_sql} ORDER BY {order_expr} {direction} LIMIT ? OFFSET ?"
+            prefix = "* " if pg else "rowid AS _rowid, * "
+            sql = f"SELECT {prefix}FROM {_q(table)} {where_sql} ORDER BY {order_expr} {direction} LIMIT ? OFFSET ?"
 
         rows_raw = conn.execute(sql, [*params, limit, offset]).fetchall()
         rows = []

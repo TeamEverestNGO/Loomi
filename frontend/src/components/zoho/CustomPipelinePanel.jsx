@@ -8,6 +8,7 @@ import {
   OutputBlock, Page, RecordList, RecordRow, Skeleton, StatusBreakdown, StatusPill, downloadCsv, fmtDate,
 } from './ExtractionKit';
 import ExtractionTable from './ExtractionTable';
+import ZohoBentoDashboard from './ZohoBentoDashboard';
 
 const SORTS = {
   newest: { label: 'Recently updated', fn: (a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) },
@@ -131,7 +132,7 @@ export default function CustomPipelinePanel({ pipeline, tab = 'dashboard', setTa
         columns={[
           { key: 'title', header: 'Record', primary: true },
           { key: 'display_id', header: 'ID', mono: true, render: (r) => r.display_id || r.zoho_record_id },
-          { key: 'status', header: 'Status', render: (r) => <StatusPill status={r.status} /> },
+          { key: 'status', header: 'Status', render: (r) => <StatusPill quiet status={r.status} /> },
           { key: 'updated_at', header: 'Updated', muted: true, render: (r) => fmtDate(r.updated_at) },
         ]}
       />
@@ -163,25 +164,26 @@ export default function CustomPipelinePanel({ pipeline, tab = 'dashboard', setTa
           {syncBtn}
         </div>
       </Card>
-      <HeroSummary title={`${pipeline.name} overview`} rate={stats.success_rate}
-        subtitle={`${stats.total} records extracted`}
-        stats={[{ label: 'completed', value: stats.completed, tone: 'ok' }, { label: 'in progress', value: stats.in_progress, tone: 'marker' }, { label: 'failed', value: stats.error, tone: 'danger' }]} />
-      <KpiGrid>
-        <KpiCard label="Total triggered" value={stats.total} icon={Bot} hint="Via Zoho" tone="violet" onClick={() => showList('all')} />
-        <KpiCard label="Completed" value={stats.completed} icon={CheckCircle2} tone="ok" progress={stats.success_rate || 0} hint={`${stats.success_rate || 0}% success rate`} onClick={() => showList('completed')} />
-        <KpiCard label="In progress" value={stats.in_progress} icon={Clock} tone="marker" hint="Queued or extracting" onClick={() => showList('in_progress')} />
-        <KpiCard label="Failed" value={stats.error} icon={AlertTriangle} tone="danger" hint="Open a row to inspect" onClick={() => showList('error')} />
-      </KpiGrid>
-      <div className="grid gap-5 lg:grid-cols-3">
-        <Card title="Extractions per day" hint="Last 14 days · red = failed" className="lg:col-span-2"><DailyChart items={records} /></Card>
-        <Card title="Pipeline" hint="Where every record is right now">
-          <StatusBreakdown onSelect={showList} rows={[
-            { key: 'completed', label: 'Completed', count: stats.completed, tone: 'ok' },
-            { key: 'in_progress', label: 'In progress', count: stats.in_progress, tone: 'marker' },
-            { key: 'error', label: 'Failed', count: stats.error, tone: 'danger' },
-          ]} />
-        </Card>
-      </div>
+      <ZohoBentoDashboard
+        records={records}
+        totalCount={stats.total || 0}
+        successRate={stats.success_rate || 0}
+        issuesCount={stats.error || 0}
+        totalLabel="Total records"
+        subtitle={`Pipeline: ${pipeline.name}`}
+        okStatuses={['completed', 'done']}
+        badStatuses={['error', 'failed']}
+        chips={[
+          { key: 'completed', label: 'Completed', n: stats.completed || 0, dot: 'bg-ok' },
+          { key: 'in_progress', label: 'In progress', n: stats.in_progress || 0, dot: 'bg-marker' },
+          { key: 'error', label: 'Failed', n: stats.error || 0, dot: 'bg-danger' },
+        ]}
+        treemapTitle="Pipeline status"
+        treemapTabs={[{ id: 'status', label: 'Status', getValue: (r) => r.status || 'pending' }]}
+        groupTitle="Records by"
+        dims={[{ label: 'Status', getValue: (r) => r.status || 'Unspecified' }]}
+        onShowList={showList}
+      />
       <div className="grid gap-5 lg:grid-cols-2">
         <Card title="Needs attention" hint="Failed records">
           <RecordList empty={<p className="flex items-center justify-center gap-2 py-6 text-xs font-medium text-ok"><CheckCircle2 size={15} />Everything extracted cleanly.</p>}>

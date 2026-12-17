@@ -4,6 +4,7 @@
  * filter bar or empty state: use it from here so every screen looks and behaves the same.
  */
 import { isValidElement, useMemo, useRef, useState } from 'react';
+import { ArtifactDoc } from '../chat/MarkdownBody';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy,
   Download, FileText, Loader2, Search, X,
@@ -43,10 +44,18 @@ export const STATUS = {
   failed: { label: 'Failed', tone: 'danger', icon: AlertTriangle },
 };
 
-export function StatusPill({ status }) {
+export function StatusPill({ status, quiet = false }) {
   if (isValidElement(status)) return status;
   const m = STATUS[status] || { label: status || 'Unknown', tone: 'muted', icon: Clock };
   const Icon = m.icon;
+  if (quiet) {
+    return (
+      <span title={m.label} className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium ${TONES[m.tone].text}`}>
+        {m.spin ? <Icon size={12} className="animate-spin motion-reduce:animate-none" /> : <span className={`h-1.5 w-1.5 rounded-full ${TONES[m.tone].bar}`} />}
+        {m.short || m.label}
+      </span>
+    );
+  }
   return (
     <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-bold ${TONES[m.tone].pill}`}>
       {m.spin ? <Icon size={12} className="animate-spin motion-reduce:animate-none" /> : <span className={`h-1.5 w-1.5 rounded-full ${TONES[m.tone].bar}`} />}
@@ -59,11 +68,18 @@ export function Chip({ tone = 'muted', children }) {
   return <span className={`inline-flex items-center whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold ${TONES[tone].pill}`}>{children}</span>;
 }
 
-export function YesNoPill({ value }) {
+export function YesNoPill({ value, quiet = false }) {
   const v = String(value || '').trim();
   if (!v) return <span className="text-muted">—</span>;
   const low = v.toLowerCase();
   const tone = low === 'yes' ? 'ok' : low === 'no' ? 'danger' : 'marker';
+  if (quiet) {
+    return (
+      <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${TONES[tone].text}`}>
+        <span className={`h-1.5 w-1.5 rounded-full ${TONES[tone].bar}`} />{v}
+      </span>
+    );
+  }
   return <Chip tone={tone}>{v}</Chip>;
 }
 
@@ -589,13 +605,46 @@ export const FieldGrid = ({ cols = 3, children }) => (
   <div className={`grid gap-x-6 gap-y-4 sm:grid-cols-2 ${cols === 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>{children}</div>
 );
 
-/** Titled output block with copy button (markdown / raw text). */
-export function OutputBlock({ title, badge, status, text, sourceInfo, icon: Icon, emptyText, notify, maxH = 'max-h-96' }) {
+function formatReadableMarkdown(raw) {
+  const lines = String(raw || '').split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i].trim();
+    if (ln.startsWith('|') && ln.endsWith('|')) {
+      const block = [];
+      while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+        block.push(lines[i].trim());
+        i += 1;
+      }
+      const hasSep = block.length >= 2 && /^\|[\s:-]+(\|[\s:-]+)+\|$/.test(block[1]);
+      if (!hasSep) {
+        const cols = Math.max(1, block[0].split('|').length - 2);
+        const headers = cols === 2 ? '| Field | Details |' : `| ${Array.from({ length: cols }, (_, k) => `Col ${k + 1}`).join(' | ')} |`;
+        const sep = `| ${Array.from({ length: cols }, () => ':---').join(' | ')} |`;
+        out.push(headers, sep, ...block);
+      } else {
+        out.push(...block);
+      }
+    } else {
+      out.push(lines[i]);
+      i += 1;
+    }
+  }
+  return out.join('\n');
+}
+
+/** Titled output block with readable Markdown/table rendering + Raw JSON toggle and copy button. */
+export function OutputBlock({ title, badge, status, text, rawJson, reason, sourceInfo, icon: Icon, emptyText, notify, maxH = 'max-h-96' }) {
   const [copied, setCopied] = useState(false);
+  const [rawMode, setRawMode] = useState(false);
   const [wrap, setWrap] = useState(true);
+  const rawText = rawJson && typeof rawJson === 'object' && Object.keys(rawJson).length
+    ? JSON.stringify(rawJson, null, 2)
+    : text;
   const copy = async () => {
     try {
-      await copyToClipboard(text);
+      await copyToClipboard(rawMode ? rawText : text);
       setCopied(true);
       notify?.(`Copied ${title}`);
       setTimeout(() => setCopied(false), 1400);
@@ -603,7 +652,7 @@ export function OutputBlock({ title, badge, status, text, sourceInfo, icon: Icon
       notify?.('Could not copy. Select the text and copy it manually.', 'error');
     }
   };
-  const lines = text ? String(text).split('\n').length : 0;
+  const lines = rawText ? String(rawText).split('\n').length : 0;
   return (
     <section className="rounded-2xl border border-line/75 bg-surface/85 p-4 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/50 pb-3">
@@ -615,15 +664,30 @@ export function OutputBlock({ title, badge, status, text, sourceInfo, icon: Icon
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {text && <span className="hidden font-mono text-[10.5px] text-muted sm:inline">{lines} lines</span>}
+          {rawText && rawMode && <span className="hidden font-mono text-[10.5px] text-muted sm:inline">{lines} lines</span>}
           {status && <StatusPill status={status} />}
-          {text && <Button variant="ghost" size="sm" onClick={() => setWrap((w) => !w)}>{wrap ? 'No wrap' : 'Wrap'}</Button>}
-          {text && <Button variant="ghost" size="sm" icon={copied ? Check : Copy} onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>}
+          {rawText && rawMode && <Button variant="ghost" size="sm" onClick={() => setWrap((w) => !w)}>{wrap ? 'No wrap' : 'Wrap'}</Button>}
+          {(text || rawText) && <Button variant="ghost" size="sm" onClick={() => setRawMode((r) => !r)}>{rawMode ? 'Readable' : (rawJson && Object.keys(rawJson).length ? 'Raw JSON' : 'Raw')}</Button>}
+          {(text || rawText) && <Button variant="ghost" size="sm" icon={copied ? Check : Copy} onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>}
         </div>
       </div>
+      {reason && (
+        <p className="mt-2.5 rounded-xl border border-line/60 bg-canvas/55 px-3 py-2 text-xs text-muted">
+          <span className="font-semibold text-ink">Verification note:</span> {reason}
+        </p>
+      )}
       <div className="mt-3">
-        {text ? <pre tabIndex={0} className={`${maxH} overflow-auto ${wrap ? 'whitespace-pre-wrap' : 'whitespace-pre'} rounded-xl border border-line/60 bg-canvas/70 p-3.5 font-mono text-xs leading-relaxed text-ink ${FOCUS}`}>{text}</pre>
-          : <p className="rounded-xl border border-dashed border-line/60 bg-canvas/40 px-4 py-6 text-center text-xs text-muted">{emptyText || 'No extracted output.'}</p>}
+        {text || rawText ? (
+          rawMode ? (
+            <pre tabIndex={0} className={`${maxH} overflow-auto ${wrap ? 'whitespace-pre-wrap' : 'whitespace-pre'} rounded-xl border border-line/60 bg-canvas/70 p-3.5 font-mono text-xs leading-relaxed text-ink ${FOCUS}`}>{rawText}</pre>
+          ) : (
+            <div className={`${maxH} overflow-auto rounded-xl border border-line/60 bg-canvas/55 p-3.5 text-xs text-ink [&_.cx-tbl]:my-1 [&_.cx-tbl]:overflow-x-auto [&_table]:my-1 [&_table]:w-full [&_th]:whitespace-nowrap [&_th]:px-3.5 [&_th]:py-2.5 [&_th]:text-xs [&_td]:px-3.5 [&_td]:py-2.5 [&_td]:[overflow-wrap:break-word] [&_td.cx-nw]:whitespace-nowrap [&_td.cx-num]:whitespace-nowrap [&_td.cx-num]:tabular-nums [&_td:not(.cx-nw)]:min-w-[14rem]`}>
+              <ArtifactDoc text={formatReadableMarkdown(text || rawText)} />
+            </div>
+          )
+        ) : (
+          <p className="rounded-xl border border-dashed border-line/60 bg-canvas/40 px-4 py-6 text-center text-xs text-muted">{emptyText || 'No extracted output.'}</p>
+        )}
       </div>
     </section>
   );

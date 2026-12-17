@@ -41,6 +41,7 @@ import {
   fmtDate,
 } from './ExtractionKit';
 import ExtractionTable from './ExtractionTable';
+import ZohoBentoDashboard from './ZohoBentoDashboard';
 
 const DEFAULT_FOLDER_URL =
   'https://workdrive.teameverest.ngo/folder/8vaxica96ba92fb484f57bf1dbece04424bf6';
@@ -857,7 +858,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
                   </span>
                 ),
               },
-              { key: 'status', header: 'Status', render: (r) => <StatusPill status={pillStatus(r.status)} /> },
+              { key: 'status', header: 'Status', render: (r) => <StatusPill quiet status={pillStatus(r.status)} /> },
               { key: 'updated_at', header: 'Updated', muted: true, render: (r) => fmtDate(r.updated_at) },
             ]}
           />
@@ -906,81 +907,69 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
         </Card>
       </DropZone>
 
-      <HeroSummary
-        rate={rate}
-        title="College Model extractions"
-        subtitle={`${kpis.succeeded} of ${kpis.total} interview PDF(s) extracted`}
-        stats={[
-          { label: 'extracted', value: kpis.succeeded, tone: 'ok' },
-          { label: 'in progress', value: kpis.in_progress, tone: 'marker' },
-          { label: 'failed', value: kpis.failed, tone: 'danger' },
+      <ZohoBentoDashboard
+        records={records}
+        totalCount={kpis.total}
+        successRate={rate}
+        issuesCount={kpis.failed}
+        totalLabel="Total PDFs"
+        subtitle="From College Model WorkDrive"
+        okStatuses={['done']}
+        badStatuses={['failed']}
+        chips={[
+          { key: 'done', label: 'Extracted', n: kpis.succeeded, dot: 'bg-ok' },
+          { key: 'in_progress', label: 'In progress', n: kpis.in_progress, dot: 'bg-marker' },
+          { key: 'failed', label: 'Failed', n: kpis.failed, dot: 'bg-danger' },
         ]}
+        treemapTitle="Extraction & Zoho verdicts"
+        treemapTabs={[
+          {
+            id: 'status',
+            label: 'Extraction',
+            getValue: (r) => (r.status === 'done' ? 'Extracted' : r.status === 'failed' ? 'Invalid' : 'In progress'),
+          },
+          {
+            id: 'recommend',
+            label: 'Recommend',
+            getValue: (r) => (isYes(r.recommend_student) ? 'Approved' : isNo(r.recommend_student) ? 'Rejected' : 'Review'),
+          },
+          {
+            id: 'zoho',
+            label: 'Zoho Sync',
+            getValue: (r) => {
+              const vals = Object.values(r.zoho_sync_status || {});
+              const doneCnt = vals.filter((s) => s?.status === 'done').length;
+              if (doneCnt >= 5) return 'Synced';
+              if (vals.some((s) => s?.status === 'error')) return 'Review';
+              return 'Pending';
+            },
+          },
+        ]}
+        groupTitle="Interviews by"
+        dims={[
+          { label: 'College', getValue: (r) => r.college_name || 'Unspecified' },
+          { label: 'Course', getValue: (r) => r.course_name || 'Unspecified' },
+          { label: 'Family', getValue: (r) => r.family_type || 'Unspecified' },
+        ]}
+        onShowList={showList}
       />
 
-      <KpiGrid>
-        <KpiCard label="Total PDFs" value={kpis.total} icon={GraduationCap} onClick={() => showList('all')} />
-        <KpiCard label="Extracted" value={kpis.succeeded} icon={CheckCircle2} tone="ok" progress={rate} onClick={() => showList('done')} />
-        <KpiCard label="In progress" value={kpis.in_progress} icon={Clock} tone="marker" onClick={() => showList('in_progress')} />
-        <KpiCard label="Failed" value={kpis.failed} icon={AlertTriangle} tone="danger" onClick={() => showList('failed')} />
-      </KpiGrid>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Status breakdown">
-          <StatusBreakdown
-            rows={[
-              { key: 'done', label: 'Extracted', count: kpis.succeeded, tone: 'ok' },
-              { key: 'in_progress', label: 'In progress', count: kpis.in_progress, tone: 'marker' },
-              { key: 'failed', label: 'Failed', count: kpis.failed, tone: 'danger' },
-            ]}
-            onSelect={(k) => showList(k)}
-          />
-        </Card>
-
-        <Card title="Recommendation" subtitle="Volunteer verdict on Page 5">
-          {records.length === 0 ? (
-            <p className="py-4 text-center text-xs text-muted">Appears after the first extraction.</p>
-          ) : (
-            <div className="space-y-2.5 text-xs">
-              {[
-                ['Recommended', recStats.yes, 'bg-ok', 'text-ok'],
-                ['Not recommended', recStats.no, 'bg-danger', 'text-danger'],
-                ['No answer', recStats.open, 'bg-muted/50', 'text-muted'],
-              ].map(([label, n, bar, text]) => (
-                <div key={label}>
-                  <div className="mb-1 flex justify-between font-semibold">
-                    <span className="text-ink">{label}</span>
-                    <span className={`font-mono ${text}`}>{n}</span>
-                  </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-sunk">
-                    <div className={`h-full rounded-full ${bar} transition-all`} style={{ width: `${(n / records.length) * 100}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-
+      {failedRecords.length > 0 && (
         <Card title="Needs attention" subtitle="Failed extractions">
-          {failedRecords.length === 0 ? (
-            <p className="flex items-center justify-center gap-2 py-6 text-xs font-medium text-ok">
-              <CheckCircle2 size={15} /> No failures.
-            </p>
-          ) : (
-            <RecordList>
-              {failedRecords.map((r) => (
-                <RecordRow
-                  key={r.id}
-                  onClick={() => open(r.id)}
-                  title={r.student_name || r.applicant_id || r.file_name}
-                  subtitle={r.error_message || 'Extraction failed. Open to inspect.'}
-                  subtitleTone="danger"
-                  status={<StatusPill status="failed" />}
-                />
-              ))}
-            </RecordList>
-          )}
+          <RecordList>
+            {failedRecords.map((r) => (
+              <RecordRow
+                key={r.id}
+                onClick={() => open(r.id)}
+                title={r.student_name || r.applicant_id || r.file_name}
+                subtitle={r.error_message || 'Extraction failed. Open to inspect.'}
+                subtitleTone="danger"
+                status={<StatusPill status="failed" />}
+              />
+            ))}
+          </RecordList>
         </Card>
-      </div>
+      )}
 
       <Card title="Recent extractions" right={<LinkAll onClick={() => showList('all')} />}>
         {loading && !data ? (

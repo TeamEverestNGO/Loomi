@@ -38,6 +38,8 @@ class SkillRequest(BaseModel):
     knowledge_base: str = ""
     web_search_default: bool = False
     mcp_connector_ids: list[int] = []
+    is_shared: bool = False
+    shared_with: list[str] = []
 
 
 class McpConnectorRequest(BaseModel):

@@ -320,7 +320,7 @@ def _extract_pages_parallel(image_paths: list[tuple[str, Path]], skill: dict[str
             f"Source image: {page_name}\n"
             "Pages may be uploaded in any order. Extract EVERY field, checkbox, and table row visible on THIS page image "
             "into the matching keys of the schema below, and set fields from other pages to null / []:\n"
-            "- Note: If Page 1 header table includes 'College Name' and 'Course Name', extract them into top-level college_name and course_name.\n"
+            "- Note: If Page 1 header table includes 'College Name' and 'Course Name', extract them into top-level college_name and course_name; if handwritten top-right notes show category/grade (e.g. 'S') or PU/12th %, extract them into top-level category_grade and pu_percentage.\n"
             "- Note: If '2B - Sibling Data' is on this page, extract it into family_background.sibling_data.\n"
             "- Note: If 'health issues' or 'Phone Model' is on this page, extract them into income_details.has_health_issues / income_details.student_phone_model.\n"
             "- Note: If '15 Km' Sunday training is on this page, extract it into student_interview.attend_training_15km_sunday.\n\n"

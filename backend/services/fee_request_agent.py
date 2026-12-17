@@ -290,10 +290,18 @@ def run_fee_request_agent(zoho_record_id: str, raw_record: Optional[dict] = None
                 f"Scholar context: {scholar_name} ({scholar_id}), College: {college_name or 'N/A'}, "
                 f"Course: {course_name or 'N/A'}, Year: {fees_year or 'N/A'}, Sem: {fees_sem or 'N/A'}.\n"
                 "Required document type: Fee / Payment Bill or Receipt.\n"
+                "HANDWRITING & ACCURACY RULES:\n"
+                "- AMOUNT CROSS-CHECK: Always verify the numeric TOTAL / Amount against the handwritten 'Rupees ... only' words at the bottom of the receipt (e.g. 'five thousand two hundred only' = 5200, NEVER 52000). Do not misread '/-' or table border lines as an extra '0'.\n"
+                "- DATE RULE: Read ONLY the handwritten date next to the printed 'Date' label inside the receipt (e.g. '22/11/25'). NEVER use vertical/rotated phone camera timestamps or watermarks along the photo margin/edges.\n"
+                "- Read handwritten initials and full student name carefully letter-by-letter (do not drop trailing letters).\n"
+                "- Distinguish Roman numerals carefully: 'I year' / '1 year' is I Year, NOT II Year.\n"
+                "- Capture Reg. No. (note: the last digit may cross into the 'Rs.' column border, e.g. '110825106002'), college address, amount in words, and all ticked/filled fee line items in fee_items.\n"
                 f"{_VERIFICATION_RULES}\n"
                 'Schema: {"status":"Extracted Bill"|"Need to Review"|"Invalid Image","reason":str,'
+                '"amount_in_words":str,"total_amount":number,"bill_amounts":[number],'
                 '"Bills_ID":str,"Bill_Belongs_sem":str,"Bill_Belongs_Course":str,"Bill_Belongs_colleg_name":str,'
-                '"Bill_Belongs_Date_of_Payment":str,"bill_amounts":[number],"markdown":str}'
+                '"Bill_Belongs_Date_of_Payment":str,"student_name":str,"year":str,"reg_no":str,'
+                '"college_address":str,"fee_type":str,"fee_items":[{"particular":str,"amount":number}],"markdown":str}'
             )
             raw = _run_skill_on_items("Bill Receipt", 6, items, prompt)
             parsed = _parse_json_obj(raw)
@@ -493,7 +501,13 @@ def _build_zoho_fee_payload(rec: dict[str, Any]) -> dict[str, Any]:
         if val is not None and str(val).strip() != "":
             payload[f"Bill{idx}_Amount"] = str(val).strip()
 
-    bonafide_details = str(bona.get("Bonafide_Details") or rec.get("bonafide_markdown") or "").strip()
+    raw_bona = bona.get("Bonafide_Details")
+    if isinstance(raw_bona, dict):
+        bonafide_details = "\n".join(f"{k}: {v}" for k, v in raw_bona.items() if v is not None and str(v).strip())
+    elif isinstance(raw_bona, list):
+        bonafide_details = "\n".join(str(x) for x in raw_bona if x is not None and str(x).strip())
+    else:
+        bonafide_details = str(raw_bona or rec.get("bonafide_markdown") or "").strip()
     if bonafide_details:
         payload["Bonafide_Details"] = bonafide_details[:5000]
 

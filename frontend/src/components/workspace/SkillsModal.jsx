@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen, Check, Copy, FileText, Globe, Plug, Plus, Search, Sparkles, Trash2, Upload, X,
+  BookOpen, Check, Copy, FileText, Globe, Plug, Plus, Search, Sparkles, Trash2, Upload, Users, X,
 } from 'lucide-react';
 import Modal, { ConfirmDialog, ModalFooter, ModalSplit } from '../ui/Modal';
 import {
@@ -48,6 +48,8 @@ const blank = (base_model) => ({
   knowledge_base: '',
   web_search_default: false,
   mcp_connector_ids: [],
+  is_shared: false,
+  shared_with_text: '',
 });
 
 const fromSkill = (s) => ({
@@ -58,6 +60,8 @@ const fromSkill = (s) => ({
   knowledge_base: s.knowledge_base || '',
   web_search_default: !!s.web_search_default,
   mcp_connector_ids: Array.isArray(s.mcp_connector_ids) ? s.mcp_connector_ids : [],
+  is_shared: !!s.is_shared,
+  shared_with_text: Array.isArray(s.shared_with) ? s.shared_with.join(', ') : '',
 });
 
 const sig = (f) => JSON.stringify([
@@ -67,6 +71,8 @@ const sig = (f) => JSON.stringify([
   f.knowledge_base,
   f.web_search_default,
   [...(f.mcp_connector_ids || [])].sort((a, b) => a - b),
+  !!f.is_shared,
+  f.shared_with_text || '',
 ]);
 
 const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
@@ -239,6 +245,11 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
           knowledge_base: form.knowledge_base,
           web_search_default: form.web_search_default,
           mcp_connector_ids: form.mcp_connector_ids || [],
+          is_shared: !!form.is_shared,
+          shared_with: (form.shared_with_text || '')
+            .split(/[\s,;]+/)
+            .map((x) => x.trim().toLowerCase())
+            .filter(Boolean),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -361,6 +372,11 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                           <Globe size={10} /> Web search
                         </span>
                       )}
+                      {(!!s.is_shared || (s.shared_with && s.shared_with.length > 0)) && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-ok/12 px-1.5 py-0.5 text-ok">
+                          <Users size={10} /> {s.is_owner === false && s.username ? `Shared by ${s.username}` : 'Shared'}
+                        </span>
+                      )}
                     </span>
                   </button>
 
@@ -375,16 +391,18 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                         <Copy size={13} />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(s)}
-                      aria-label={armed ? `Confirm delete ${s.name}` : `Delete ${s.name}`}
-                      title={armed ? 'Click again to delete' : 'Delete'}
-                      className={`grid h-8 place-items-center rounded-lg text-xs font-semibold transition-[background-color,color,padding,width] duration-200 ${focusRing} ${
-                        armed ? 'sk-pop bg-danger px-2.5 text-white' : 'w-8 text-muted hover:bg-danger/10 hover:text-danger'
-                      }`}>
-                      {armed ? 'Delete?' : <Trash2 size={14} />}
-                    </button>
+                    {s.is_owner !== false && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(s)}
+                        aria-label={armed ? `Confirm delete ${s.name}` : `Delete ${s.name}`}
+                        title={armed ? 'Click again to delete' : 'Delete'}
+                        className={`grid h-8 place-items-center rounded-lg text-xs font-semibold transition-[background-color,color,padding,width] duration-200 ${focusRing} ${
+                          armed ? 'sk-pop bg-danger px-2.5 text-white' : 'w-8 text-muted hover:bg-danger/10 hover:text-danger'
+                        }`}>
+                        {armed ? 'Delete?' : <Trash2 size={14} />}
+                      </button>
+                    )}
                   </div>
                 </li>
               );
@@ -568,6 +586,31 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                 checked={form.web_search_default}
                 onChange={(val) => setForm((f) => ({ ...f, web_search_default: val }))}
               />
+
+              <div className="space-y-2.5 rounded-2xl border border-white/60 dark:border-white/15 bg-white/40 dark:bg-white/[0.06] px-3.5 py-3">
+                <ToggleCard
+                  icon={Users}
+                  title="Share with everyone on Team Everest"
+                  desc="All signed-in teammates can use this skill in chat and duplicate it."
+                  checked={!!form.is_shared}
+                  onChange={(val) => setForm((f) => ({ ...f, is_shared: val }))}
+                />
+                {!form.is_shared && (
+                  <div>
+                    <label htmlFor="sk-shared-emails" className="block text-[11px] font-semibold text-muted">
+                      Or share with specific teammates (optional emails)
+                    </label>
+                    <input
+                      id="sk-shared-emails"
+                      type="text"
+                      value={form.shared_with_text || ''}
+                      onChange={(e) => setForm((f) => ({ ...f, shared_with_text: e.target.value }))}
+                      placeholder="sneha@teameverest.ngo, abhishek.nair@teameverest.ngo"
+                      className={`${fieldCls} mt-1 py-1.5 text-xs`}
+                    />
+                  </div>
+                )}
+              </div>
 
               {mcpList.length > 0 && (
                 <div className="rounded-2xl border border-white/60 dark:border-white/15 bg-white/40 dark:bg-white/[0.06] px-3.5 py-3">

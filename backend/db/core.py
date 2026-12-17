@@ -91,6 +91,8 @@ def init_db() -> None:
             system_prompt TEXT DEFAULT '',
             knowledge_base TEXT DEFAULT '',
             web_search_default INTEGER DEFAULT 0,
+            is_shared INTEGER DEFAULT 0,
+            shared_with TEXT DEFAULT '[]',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -401,8 +403,13 @@ def init_db() -> None:
             conn.execute("ALTER TABLE college_extractions ADD COLUMN zoho_sync_status TEXT DEFAULT '{}'")
 
         scols = {r[1] for r in conn.execute("PRAGMA table_info(skilled_models)").fetchall()}
-        if "mcp_connector_ids" not in scols:
-            conn.execute("ALTER TABLE skilled_models ADD COLUMN mcp_connector_ids TEXT DEFAULT '[]'")
+        for col, ddl in [
+            ("mcp_connector_ids", "TEXT DEFAULT '[]'"),
+            ("is_shared", "INTEGER DEFAULT 0"),
+            ("shared_with", "TEXT DEFAULT '[]'"),
+        ]:
+            if col not in scols:
+                conn.execute(f"ALTER TABLE skilled_models ADD COLUMN {col} {ddl}")
 
         mcols = {r[1] for r in conn.execute("PRAGMA table_info(mcp_connectors)").fetchall()}
         if "auth_mode" not in mcols:
