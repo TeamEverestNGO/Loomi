@@ -88,6 +88,36 @@ def _str_or(val: Any, default: Optional[str] = "—") -> Optional[str]:
     return s if s else default
 
 
+def _match_education(val: Any, default: str = "Didn't go to School") -> str:
+    low = str(val or "").strip().lower()
+    if not low or low in ("-", "—", "na", "n/a", "nil", "none", "no", "illiterate", "uneducated", "not studied") or "didn't" in low or "did not" in low or "no school" in low:
+        return "Didn't go to School"
+    if any(k in low for k in ("12", "puc", "pu ", "hsc", "+2", "plus 2", "plus two")):
+        return "12th"
+    if "11" in low:
+        return "11th"
+    if any(k in low for k in ("10", "sslc", "matric")):
+        return "10th"
+    if any(k in low for k in ("diploma", "iti", "polytechnic")):
+        return "Diploma"
+    if any(k in low for k in ("pg", "post grad", "master", "m.e", "m.tech", "m.sc", "m.com", "m.a", "mba", "mca")):
+        return "PG"
+    if any(k in low for k in ("ug", "undergrad", "b.e", "b.tech", "b.sc", "b.com", "b.a", "bba", "bca", "mbbs", "degree", "graduate", "college")):
+        return "UG"
+    if any(k in low for k in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "primary", "middle", "std")):
+        return "1 to 9th Std"
+    return default
+
+
+def _match_sibling_member(val: Any) -> str:
+    low = str(val or "").strip().lower()
+    if "sister" in low:
+        return "Younger Sister" if "young" in low else "Elder Sister"
+    if "brother" in low:
+        return "Younger Brother" if "young" in low else "Elder Brother"
+    return "Elder Brother"
+
+
 def _map_assets(assets: Any) -> list[str]:
     if not isinstance(assets, list) or not assets:
         return ["None of the Above"]
@@ -184,7 +214,7 @@ def _map_student_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
             vf.get("clarity_rating"), ["Very high", "High", "Normal", "Less", "No Clarity"], "Normal"
         ),
         "Confidence_level_of_the_Student": _match_choice(
-            vf.get("confidence_level"), ["Very high", "High", "Medium", "Low", "Very Low"], "Medium"
+            vf.get("confidence_level"), ["Very High", "High", "Medium", "Low", "Very Low"], "Medium"
         ),
         "How_hard_the_student_need_to_work_during_their_college_days_to_get_a_good_job": _match_choice(
             vf.get("hard_work_needed"),
@@ -249,14 +279,13 @@ def _map_parent_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
         "If_yes_How_much_is_the_income": _to_num_str(inc.get("other_income_amount"), "0"),
         "Do_you_own_any_other_assets_or_properties": _yes_no(inc.get("own_other_assets_or_properties"), "No"),
         "If_yes_Mention_the_assets_or_property": _str_or(inc.get("other_assets_details"), None),
-        "How_much_debt_you_have": float(_to_num_str(inc.get("debt_amount"), "0")),
+        "How_much_debt_you_have": _to_num_str(inc.get("debt_amount"), "0"),
         "Debt_Amount_in_Words": _str_or(inc.get("debt_amount_in_words"), "Zero"),
         "Plus_2_School_Fees": plus2,
-        "How_did_you_paid_your_Plus_2_School_Fees": "Free / Government School" if plus2 == "0" else "Parents Paid",
+        "If_more_than_10K_ask_How_did_you_paid_your_Plus_2_School_Fees": "Free / Government School" if plus2 == "0" else "Parents Paid",
         "Have_you_Joined_College": _yes_no(inc.get("have_joined_college"), "No"),
-        # Leave blank when only extracted on Page 1 (no new Zoho fields created yet)
-        "College_Name": _str_or(inc.get("college_name_and_city"), None),
-        "Course_Name": _str_or(inc.get("course_name"), None),
+        "College_Name": _str_or(inc.get("college_name_and_city") or d.get("college_name"), "—"),
+        "Course_Name": _str_or(inc.get("course_name") or d.get("course_name"), "—"),
         "College_fees_per_Semester_Mention_amount": _to_num_str(inc.get("college_fees_per_semester"), "0"),
         "College_fees_per_Year_Mention_amount": _to_num_str(inc.get("college_fees_per_year"), "0"),
         "If_yet_to_join_college_which_college_course_and_city_are_they_planning_to_Join": _str_or(
@@ -283,7 +312,7 @@ def _map_parent_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
                 "Family_Member": _str_or(r.get("family_member")),
                 "Name": _str_or(r.get("name")),
                 "Age": _to_num_str(r.get("age"), "0"),
-                "Education": _str_or(r.get("education")),
+                "Education": _match_education(r.get("education")),
                 "Occupation": _str_or(r.get("occupation")),
                 "Monthly_Income": _to_num_str(r.get("monthly_income"), "0"),
             }
@@ -296,10 +325,10 @@ def _map_parent_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
             {
                 "Applicant_ID": lookup_id,
                 "Student_Name": sname,
-                "Family_Member": _str_or(r.get("family_member")),
+                "Family_Member": _match_sibling_member(r.get("family_member")),
                 "Name": _str_or(r.get("name")),
                 "Age": _to_num_str(r.get("age"), "0"),
-                "Education": _str_or(r.get("education")),
+                "Education": _match_education(r.get("education")),
                 "School_college": _str_or(r.get("school_or_college")),
                 "Fees": _to_num_str(r.get("fees"), "0"),
                 "Occupation": _str_or(r.get("occupation")),
@@ -393,7 +422,7 @@ def _map_volunteer_feedback(d: dict[str, Any], lookup_id: str) -> dict[str, Any]
             vf.get("clarity_rating"), ["Very high", "High", "Normal", "Less", "No Clarity"], "Normal"
         ),
         "Confidence_level_of_the_Student": _match_choice(
-            vf.get("confidence_level"), ["Very high", "High", "Medium", "Low", "Very Low"], "Medium"
+            vf.get("confidence_level"), ["Very High", "High", "Medium", "Low", "Very Low"], "Medium"
         ),
         "How_hard_the_student_need_to_work_during_their_college_days_to_get_a_good_job": _match_choice(
             vf.get("hard_work_needed"),
@@ -439,7 +468,7 @@ def _map_final_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
             "Financially Poor family",
         ),
         "Confidence_level_of_the_Student": _match_choice(
-            fin.get("confidence_level"), ["Very high", "High", "Medium", "Low", "Very Low"], "Medium"
+            fin.get("confidence_level"), ["Very High", "High", "Medium", "Low", "Very Low"], "Medium"
         ),
         "Financial_Need_Comments": _str_or(fin.get("financial_need_comments")),
         "Do_you_think_the_student_will_regularly_attend_Team_Everest_training_programs": _match_choice(
@@ -572,6 +601,9 @@ def push_college_to_zoho(row_id: int, *, force: bool = False) -> dict[str, Any]:
                 r = httpx.patch(url, headers=hdrs, json={"data": {**payload, "OCR_Status": "updated"}}, timeout=30)
                 if r.status_code >= 400:
                     raise RuntimeError(f"PATCH {report}/{existing_id} -> {r.status_code}: {r.text[:220]}")
+                body = r.json()
+                if body.get("code") not in (None, 3000):
+                    raise RuntimeError(f"PATCH {report}/{existing_id} -> code {body.get('code')}: {json.dumps(body.get('error') or body)[:220]}")
                 rec_id = existing_id
             else:
                 url = f"{base}/creator/v2.1/data/{owner}/{app}/form/{form}"
@@ -579,9 +611,13 @@ def push_college_to_zoho(row_id: int, *, force: bool = False) -> dict[str, Any]:
                 if r.status_code >= 400:
                     raise RuntimeError(f"POST {form} -> {r.status_code}: {r.text[:220]}")
                 body = r.json()
+                if body.get("code") not in (None, 3000):
+                    raise RuntimeError(f"POST {form} -> code {body.get('code')}: {json.dumps(body.get('error') or body)[:220]}")
                 rec_id = str((body.get("data") or {}).get("ID") or "")
                 if not rec_id:
                     rec_id = _find_existing_section_record(report, applicant_id)
+                if not rec_id:
+                    raise RuntimeError(f"POST {form} returned no record ID: {r.text[:220]}")
 
             sync_status[key] = {"status": "done", "recordId": rec_id, "report": report, "label": label}
         except Exception as exc:
