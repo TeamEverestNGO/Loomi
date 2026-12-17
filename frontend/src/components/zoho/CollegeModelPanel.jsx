@@ -296,26 +296,41 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
     return () => window.removeEventListener('keydown', onKey);
   }, [selectedId, tab, prevId, nextId]);
 
-  /* scroll-spy for the section nav */
+  /* scroll-spy for the section nav (listens on the actual overflow-y-auto container, not window) */
   useEffect(() => {
     if (!selected || showRawJson || tab !== 'extractions') return undefined;
+    const firstEl = document.getElementById(SECTION_NAV[0][0]);
+    let scroller = window;
+    let p = firstEl?.parentElement;
+    while (p && p !== document.body) {
+      const oy = getComputedStyle(p).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 2) {
+        scroller = p;
+        break;
+      }
+      p = p.parentElement;
+    }
     const onScroll = () => {
       const els = SECTION_NAV.map(([id]) => document.getElementById(id)).filter(Boolean);
       if (!els.length) return;
-      const doc = document.documentElement;
-      if (window.innerHeight + window.scrollY >= doc.scrollHeight - 24) {
+      const isWin = scroller === window;
+      const atBottom = isWin
+        ? window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24
+        : scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 24;
+      if (atBottom) {
         setActiveSection(els[els.length - 1].id);
         return;
       }
+      const topRef = isWin ? 0 : scroller.getBoundingClientRect().top;
       let cur = els[0].id;
       for (const el of els) {
-        if (el.getBoundingClientRect().top <= 160) cur = el.id;
+        if (el.getBoundingClientRect().top <= topRef + 140) cur = el.id;
       }
       setActiveSection(cur);
     };
     onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
   }, [selected, showRawJson, tab]);
 
   const handlePushZoho = async (recordId) => {

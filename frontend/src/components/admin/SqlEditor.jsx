@@ -14,7 +14,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const DEFAULT_NAME = 'Untitled query';
 
 const TEMPLATES = [
-  { name: 'List tables', sql: "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') ORDER BY name;" },
+  { name: 'List tables', sql: "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name;" },
   { name: 'Chats per user', sql: 'SELECT u.username, count(e.id) AS chats, sum(e.total_tokens) AS tokens\nFROM users u LEFT JOIN extractions e ON e.user_id = u.id\nGROUP BY u.id ORDER BY chats DESC;' },
   { name: 'Slowest extractions', sql: 'SELECT id, filename, model, took_seconds, total_tokens\nFROM extractions\nWHERE took_seconds IS NOT NULL\nORDER BY took_seconds DESC\nLIMIT 20;' },
   { name: 'Create table', sql: 'CREATE TABLE IF NOT EXISTS my_table (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  name TEXT NOT NULL,\n  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);' },

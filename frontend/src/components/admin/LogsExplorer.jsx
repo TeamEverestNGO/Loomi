@@ -38,7 +38,7 @@ export default function LogsExplorer({ live }) {
   const [q, setQ] = useState('');
   const [level, setLevel] = useState('all');
   const [source, setSource] = useState('all');
-  const [range, setRange] = useState('24h');
+  const [range, setRange] = useState('all');
   const [open, setOpen] = useState(null);
   const [copied, setCopied] = useState(false);
 

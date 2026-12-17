@@ -71,6 +71,9 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
   const [focusIdx, setFocusIdx] = useState(-1);
   const [live, setLive] = useState(false);
   const [error, setError] = useState('');
+  const [seenErrorCount, setSeenErrorCount] = useState(() => {
+    try { return Number(localStorage.getItem('chandra_logs_seen_count') || 0) || 0; } catch { return 0; }
+  });
   const [lastUpdated, setLastUpdated] = useState(null);
   const [, setTick] = useState(0);
   const [queryHistory, setQueryHistory] = useState([]);
@@ -180,6 +183,14 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
   const viewTables = filteredTables.filter((t) => t.type === 'view');
   const currentMeta = useMemo(() => tables.find((t) => t.name === activeTable) || null, [tables, activeTable]);
   const errorCount = useMemo(() => tables.find((t) => t.name === 'error_logs')?.row_count ?? 0, [tables]);
+  const unreadErrorCount = section === 'logs' ? 0 : Math.max(0, errorCount - seenErrorCount);
+
+  useEffect(() => {
+    if (errorCount < seenErrorCount || (section === 'logs' && errorCount !== seenErrorCount)) {
+      setSeenErrorCount(errorCount);
+      try { localStorage.setItem('chandra_logs_seen_count', String(errorCount)); } catch { /* ignore */ }
+    }
+  }, [section, errorCount, seenErrorCount]);
   const allCols = currentMeta?.columns || [];
   const hiddenHere = hiddenCols[activeTable] || [];
   const cols = useMemo(() => allCols.filter((c) => !hiddenHere.includes(c.name)), [allCols, hiddenHere]);
@@ -205,11 +216,15 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
   const goSection = useCallback((s) => {
     setSection(s);
     setInspectRow(null);
+    if (s === 'logs' && errorCount > seenErrorCount) {
+      setSeenErrorCount(errorCount);
+      try { localStorage.setItem('chandra_logs_seen_count', String(errorCount)); } catch { /* ignore */ }
+    }
     if (s === 'keys') onTabChange?.('keys');
     else if (s === 'logs') onTabChange?.('error_logs');
     else if (s === 'tables') onTabChange?.(activeTable || 'extractions');
     else onTabChange?.(s);
-  }, [onTabChange, activeTable]);
+  }, [onTabChange, activeTable, errorCount, seenErrorCount]);
 
   useEffect(() => {
     const r = parseRouteTab(initialTab);
@@ -298,6 +313,35 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
       notify?.(err.message || 'Insert failed');
     } finally {
       setInserting(false);
+    }
+  };
+
+  const handleUpdateCell = async (row, col, rawVal) => {
+    const rowId = row?.id ?? row?._rowid;
+    if (rowId == null) return;
+    let nextVal = rawVal;
+    if (nextVal !== null && /INT|REAL|NUM|FLOAT|DOUBLE|DECIMAL/i.test(col.type || '')) {
+      if (String(nextVal).trim() === '') nextVal = null;
+      else if (!Number.isNaN(Number(nextVal))) nextVal = Number(nextVal);
+    } else if (nextVal !== null && /BOOL/i.test(col.type || '')) {
+      const low = String(nextVal).trim().toLowerCase();
+      if (low === 'true' || low === '1') nextVal = true;
+      else if (low === 'false' || low === '0') nextVal = false;
+    }
+    const res = await fetch(`/api/admin/tables/${encodeURIComponent(activeTable)}/rows/${encodeURIComponent(rowId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: { [col.name]: nextVal } }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      notify?.(body.detail || `Update failed (${res.status})`);
+      throw new Error(body.detail || 'Update failed');
+    }
+    notify?.(`Updated ${col.name}`);
+    await loadRows(activeTable, { quiet: true });
+    if (inspectRow && (inspectRow.id ?? inspectRow._rowid) === rowId) {
+      setInspectRow((prev) => (prev ? { ...prev, [col.name]: nextVal } : null));
     }
   };
 
@@ -440,7 +484,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
       <Icon size={17} />
       {badge > 0 && (
         <span className="absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full bg-[#ef4444] px-1 text-center font-mono text-[9px] font-bold leading-[15px] text-white">
-          {badge > 99 ? '99+' : badge}
+          {badge}
         </span>
       )}
       <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-md bg-[#18181b] px-2 py-1 text-[11px] font-medium text-white shadow-lg group-hover:block group-focus-visible:block dark:bg-[#ededed] dark:text-[#18181b]">
@@ -533,7 +577,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
           {railBtn(section === 'sql' || section === 'schema', 'SQL Editor', Terminal, () => goSection('sql'))}
           <div className={`my-1 h-px w-6 ${T.selected}`} />
           {railBtn(section === 'keys', 'API Keys', Key, () => goSection('keys'))}
-          {railBtn(section === 'logs', 'Logs', ScrollText, () => goSection('logs'), errorCount)}
+          {railBtn(section === 'logs', 'Logs', ScrollText, () => goSection('logs'), unreadErrorCount)}
           {railBtn(section === 'perf', 'Query performance', Gauge, () => goSection('perf'))}
           {railBtn(section === 'training', 'Self-Training', GraduationCap, () => goSection('training'))}
         </aside>
@@ -543,7 +587,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
           <aside className={`hidden w-60 flex-none flex-col border-r ${T.line} ${T.panel} md:flex`}>
             <div className="flex items-center justify-between px-3 pb-1 pt-3">
               <p className="text-[13px] font-semibold">Tables</p>
-              <span className={`font-mono text-[10px] ${T.muted}`}>main · sqlite</span>
+              <span className={`font-mono text-[10px] ${T.muted}`}>{schema?.database === 'postgres' ? 'public · postgres' : 'main · sqlite'}</span>
             </div>
             <div className="space-y-2 p-2.5">
               <div className="relative">
@@ -786,6 +830,7 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
                 rowPad={rowPad}
                 copyCell={copyCell}
                 openTable={openTable}
+                onUpdateCell={handleUpdateCell}
               />
             )}
 
@@ -818,8 +863,13 @@ export default function AdminDatabasePage({ onBack, notify, initialTab = 'extrac
             table={activeTable}
             row={inspectRow}
             columns={allCols}
+            fkMap={fkMap}
             onClose={() => setInspectRow(null)}
             onDelete={() => { setChecked(new Set([rowKey(inspectRow)])); setConfirmDelete(true); }}
+            onSaved={async (updated) => {
+              setInspectRow(updated);
+              await loadRows(activeTable, { quiet: true });
+            }}
             notify={notify}
           />
         )}

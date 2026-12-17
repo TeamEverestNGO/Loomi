@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
-import { ArrowRight, Clock, FileText, Key, Layers } from 'lucide-react';
-import { Skeleton, Stat, duration, formatDateTime, modelTone, num, timeAgo } from './apiKeyHelpers';
+import { useMemo } from 'react';
+import { ArrowRight } from 'lucide-react';
+import { duration, formatDateTime, modelTone, num, timeAgo } from './apiKeyHelpers';
+import ZohoBentoDashboard from '../zoho/ZohoBentoDashboard';
 
 function dayKey(ts) {
   if (!ts) return '';
@@ -95,30 +96,15 @@ function WormChart({ title, subtitle, data, stroke = '#d97736', formatVal = num 
 export default function ApiDashboardTab({
   stats, keyList, mine, onOpenTable, onSelectExtraction,
 }) {
-  const { totalRuns, totalTokens, avgSec, dailyReq, dailyTok, latencyWorm, byKey, byModel } = useMemo(() => {
+  const { totalRuns, totalTokens, avgSec, bentoRecords, byKey, byModel } = useMemo(() => {
     const list = mine || [];
     const tokens = list.reduce((s, r) => s + (Number(r.total_tokens) || 0), 0);
     const timed = list.filter((r) => Number(r.took_seconds) > 0);
     const avg = timed.length ? (timed.reduce((s, r) => s + Number(r.took_seconds), 0) / timed.length).toFixed(1) : null;
-
-    const days = [];
-    const now = new Date();
-    for (let i = 13; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(now.getDate() - i);
-      days.push(d.toISOString().slice(0, 10));
-    }
-    const reqMap = Object.fromEntries(days.map((d) => [d, 0]));
-    const tokMap = Object.fromEntries(days.map((d) => [d, 0]));
     const keyMap = {};
     const modelMap = {};
 
     for (const r of list) {
-      const dk = dayKey(r.created_at);
-      if (dk in reqMap) {
-        reqMap[dk] += 1;
-        tokMap[dk] += Number(r.total_tokens) || 0;
-      }
       const kname = r.api_key_name || 'API Key';
       if (!keyMap[kname]) keyMap[kname] = { name: kname, runs: 0, tokens: 0, sumSec: 0, timed: 0 };
       keyMap[kname].runs += 1;
@@ -138,19 +124,11 @@ export default function ApiDashboardTab({
       }
     }
 
-    const recentTimed = [...timed].slice(0, 20).reverse();
-
     return {
       totalRuns: list.length,
       totalTokens: tokens,
       avgSec: avg,
-      dailyReq: days.map((d) => ({ label: d, short: d.slice(5), value: reqMap[d] })),
-      dailyTok: days.map((d) => ({ label: d, short: d.slice(5), value: tokMap[d] })),
-      latencyWorm: recentTimed.map((r, i) => ({
-        label: `#${r.id}`,
-        short: i === 0 ? `#${r.id}` : i === recentTimed.length - 1 ? `#${r.id}` : '',
-        value: Number(r.took_seconds) || 0,
-      })),
+      bentoRecords: list.map((r) => ({ ...r, status: 'done' })),
       byKey: Object.values(keyMap).sort((a, b) => b.runs - a.runs),
       byModel: Object.values(modelMap).sort((a, b) => b.runs - a.runs),
     };
@@ -158,30 +136,35 @@ export default function ApiDashboardTab({
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        {stats ? (
-          <>
-            <Stat icon={FileText} label="API extractions" value={num(totalRuns)} />
-            <Stat icon={Layers} label="API tokens" value={num(totalTokens)} tone="text-accent" />
-            <Stat icon={Clock} label="Avg extraction time" value={avgSec != null ? `${avgSec}s` : '—'} />
-            <Stat icon={Key} label="Active keys" value={num(stats.active_api_keys ?? keyList.length)} tone="text-ok" />
-          </>
-        ) : (
-          <><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></>
-        )}
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <WormChart title="API requests per day" subtitle="Last 14 days" data={dailyReq} stroke="#d97736" />
-        <WormChart title="Tokens per day" subtitle="Last 14 days" data={dailyTok} stroke="#38bdf8" />
-        <WormChart
-          title="Extraction speed (s)"
-          subtitle="Last 20 timed runs"
-          data={latencyWorm.length ? latencyWorm : [{ label: '—', short: '—', value: 0 }]}
-          stroke="#10b981"
-          formatVal={(v) => `${Number(v).toFixed(1)}s`}
-        />
-      </div>
+      <ZohoBentoDashboard
+        records={bentoRecords}
+        totalCount={totalRuns}
+        successRate={100}
+        issuesCount={0}
+        totalLabel="API extractions"
+        subtitle="Developer API · /v1/ocr"
+        okStatuses={['done', 'completed', 'ok']}
+        badStatuses={['error', 'failed']}
+        chips={[
+          { label: 'API tokens', value: num(totalTokens) },
+          { label: 'Avg time', value: avgSec != null ? `${avgSec}s` : '—' },
+          { label: 'Active keys', value: num(stats?.active_api_keys ?? keyList.length) },
+          { label: 'Models used', value: num(byModel.length) },
+        ]}
+        treemapTitle="API breakdown"
+        treemapTabs={[
+          { label: 'Model', getValue: (r) => r.model || 'chandra', toneOf: () => 'info' },
+          { label: 'API Key', getValue: (r) => r.api_key_name || 'API Key', toneOf: () => 'ok' },
+          { label: 'Method', getValue: (r) => r.method || 'auto', toneOf: () => 'warn' },
+        ]}
+        groupTitle="Usage by"
+        dims={[
+          { label: 'API Key', getValue: (r) => r.api_key_name || 'API Key' },
+          { label: 'Model', getValue: (r) => r.model || 'chandra' },
+          { label: 'Method', getValue: (r) => r.method || 'auto' },
+        ]}
+        onShowList={onOpenTable}
+      />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="overflow-hidden rounded-xl border border-line bg-surface/85 backdrop-blur-md">

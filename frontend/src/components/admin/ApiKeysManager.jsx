@@ -3,17 +3,29 @@ import { Check, Copy, KeyRound, Plus, Search, Trash2 } from 'lucide-react';
 import Modal, { ModalBody, ModalFooter } from '../ui/Modal';
 import { Button } from '../ui/kit';
 import { copyToClipboard } from '../../lib/clipboard';
-import { ago, longDate, n } from './adminHelpers';
-import { DataTable, Empty, ErrorLine, Panel, Shell, Spinner, Stat, fetchRows, sqlRows, useLoader } from './studioKit';
+import { ago, compact, duration, longDate, n } from './adminHelpers';
+import { DataTable, Empty, ErrorLine, Panel, Shell, Spinner, fetchRows, sqlRows, useLoader } from './studioKit';
+import ZohoBentoDashboard from '../zoho/ZohoBentoDashboard';
 
 const owner = (r) => r._username || r.username || r.user_id || '—';
 
 export default function ApiKeysManager({ live, notify }) {
   const { data, error, loading, reload } = useLoader(async () => {
-    const [keys, users] = await Promise.all([fetchRows('api_keys', { limit: 500 }), fetchRows('users', { limit: 500, sortDir: 'asc' })]);
-    return { keys: keys.rows, users: users.rows };
+    const [keys, users, apiExtractions] = await Promise.all([
+      fetchRows('api_keys', { limit: 500 }),
+      fetchRows('users', { limit: 500, sortDir: 'asc' }),
+      sqlRows(
+        `SELECT e.id, e.api_key_id, COALESCE(k.name, 'API Key') AS api_key_name, ` +
+        `COALESCE(u.username, '') AS username, e.filename, e.model, e.method, ` +
+        `e.total_tokens, e.took_seconds, e.created_at, 'done' AS status ` +
+        `FROM extractions e LEFT JOIN api_keys k ON e.api_key_id = k.id ` +
+        `LEFT JOIN users u ON e.user_id = u.id WHERE e.api_key_id IS NOT NULL ORDER BY e.id DESC LIMIT 500`,
+      ),
+    ]);
+    return { keys: keys.rows, users: users.rows, apiExtractions };
   }, live);
 
+  const [tab, setTab] = useState('dashboard');
   const [q, setQ] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
@@ -32,6 +44,10 @@ export default function ApiKeysManager({ live, notify }) {
   }, [keys, q]);
   const active = keys.filter((k) => k.is_active).length;
   const requests = keys.reduce((a, k) => a + (Number(k.request_count) || 0), 0);
+  const apiRecs = data?.apiExtractions || [];
+  const apiTokens = apiRecs.reduce((a, r) => a + (Number(r.total_tokens) || 0), 0);
+  const timedApi = apiRecs.filter((r) => Number(r.took_seconds) > 0);
+  const avgApiSec = timedApi.length ? timedApi.reduce((a, r) => a + Number(r.took_seconds), 0) / timedApi.length : null;
 
   const openCreate = () => { setName(''); setUserId(data?.users?.[0]?.id ? String(data.users[0].id) : ''); setCreateOpen(true); };
 
@@ -77,19 +93,68 @@ export default function ApiKeysManager({ live, notify }) {
       subtitle="Create, revoke and monitor keys used to call Loomi"
       loading={loading}
       onReload={reload}
-      actions={<button onClick={openCreate} className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#c26327] px-3 text-xs font-semibold text-white hover:bg-[#d97736]"><Plus size={14} />Create key</button>}
+      actions={
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-[#e4e4e7] bg-[#f4f4f5] p-0.5 text-[11px] font-medium dark:border-[#2a2a2a] dark:bg-[#171717]" role="tablist">
+            {[
+              ['dashboard', 'Dashboard'],
+              ['keys', `Keys (${keys.length})`],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                onClick={() => setTab(id)}
+                className={`rounded-md px-2.5 py-1 transition ${
+                  tab === id
+                    ? 'bg-white text-[#18181b] shadow-sm dark:bg-[#262626] dark:text-white'
+                    : 'text-[#71717a] hover:text-[#18181b] dark:text-[#a1a1aa] dark:hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button onClick={openCreate} className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#c26327] px-3 text-xs font-semibold text-white hover:bg-[#d97736]"><Plus size={14} />Create key</button>
+        </div>
+      }
     >
       <ErrorLine>{error}</ErrorLine>
       {!data ? <Spinner /> : (
-        <div className="space-y-4 p-5">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Stat label="Keys" value={n(keys.length)} />
-            <Stat label="Active" value={n(active)} />
-            <Stat label="Revoked" value={n(keys.length - active)} />
-            <Stat label="Total requests" value={n(requests)} />
-          </div>
-
-          <Panel
+        <div className="space-y-5 p-5">
+          {tab === 'dashboard' ? (
+            <ZohoBentoDashboard
+              records={apiRecs}
+              totalCount={requests || apiRecs.length}
+              successRate={100}
+              issuesCount={keys.length - active}
+              totalLabel="Total API requests"
+              subtitle="All API keys · production"
+              okStatuses={['done', 'completed', 'ok']}
+              badStatuses={['error', 'failed']}
+              chips={[
+                { label: 'Keys', value: n(keys.length) },
+                { label: 'Active', value: n(active) },
+                { label: 'API tokens', value: compact(apiTokens) },
+                { label: 'Avg time', value: avgApiSec == null ? '—' : duration(avgApiSec) },
+              ]}
+              treemapTitle="API usage breakdown"
+              treemapTabs={[
+                { label: 'API Key', getValue: (r) => r.api_key_name || 'API Key', toneOf: () => 'ok' },
+                { label: 'User', getValue: (r) => r.username || 'unknown', toneOf: () => 'info' },
+                { label: 'Model', getValue: (r) => r.model || 'chandra', toneOf: () => 'warn' },
+              ]}
+              groupTitle="Usage by"
+              dims={[
+                { label: 'API Key', getValue: (r) => r.api_key_name || 'API Key' },
+                { label: 'User', getValue: (r) => r.username || 'unknown' },
+                { label: 'Model', getValue: (r) => r.model || 'chandra' },
+              ]}
+              onShowList={() => setTab('keys')}
+            />
+          ) : (
+            <Panel
             title={`${n(shown.length)} key${shown.length === 1 ? '' : 's'}`}
             right={
               <div className="relative w-56">
@@ -131,6 +196,7 @@ export default function ApiKeysManager({ live, notify }) {
               ]}
             />
           </Panel>
+          )}
         </div>
       )}
 

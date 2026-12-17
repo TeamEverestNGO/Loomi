@@ -305,3 +305,22 @@ def delete_table_row(table: str, row_id: int) -> bool:
         _backup()
         cur = conn.execute(f"DELETE FROM {_q(table)} WHERE {key_col} = ?", (row_id,))
         return cur.rowcount > 0
+
+
+def update_table_row(table: str, row_id: int, values: dict) -> dict:
+    with get_db() as conn:
+        cols_info = _table_meta(conn, table)
+        valid_cols = {c["name"] for c in cols_info}
+        key_col = "id" if "id" in valid_cols else "rowid"
+        clean = {k: v for k, v in (values or {}).items() if k in valid_cols and k != key_col}
+        if not clean:
+            raise ValueError("No editable columns provided to update.")
+        _backup()
+        sets = ", ".join(f"{_q(k)} = ?" for k in clean)
+        cur = conn.execute(
+            f"UPDATE {_q(table)} SET {sets} WHERE {key_col} = ?",
+            [*clean.values(), row_id],
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"Row {row_id} not found in '{table}'.")
+        return {"ok": True, "updated": cur.rowcount}

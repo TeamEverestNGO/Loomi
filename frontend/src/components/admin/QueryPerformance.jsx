@@ -7,7 +7,7 @@ const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, M
 async function load() {
   const [slow, models, recent] = await Promise.all([
     sqlRows(`SELECT id, filename, model, method, total_tokens, took_seconds, created_at FROM extractions WHERE took_seconds IS NOT NULL ORDER BY took_seconds DESC LIMIT 20`),
-    sqlRows(`SELECT model, count(*) AS runs, round(avg(took_seconds),1) AS avg_s, round(max(took_seconds),1) AS max_s, round(avg(total_tokens)) AS avg_tokens, round(sum(total_tokens)/nullif(sum(took_seconds),0),1) AS tps FROM extractions WHERE took_seconds IS NOT NULL GROUP BY model ORDER BY avg_s DESC`),
+    sqlRows(`SELECT model, count(*) AS runs, round(CAST(avg(took_seconds) AS numeric),1) AS avg_s, round(CAST(max(took_seconds) AS numeric),1) AS max_s, round(CAST(avg(total_tokens) AS numeric)) AS avg_tokens, round(CAST(sum(total_tokens)/nullif(sum(took_seconds),0) AS numeric),1) AS tps FROM extractions WHERE took_seconds IS NOT NULL GROUP BY model ORDER BY avg_s DESC`),
     sqlRows(`SELECT took_seconds FROM extractions WHERE took_seconds IS NOT NULL ORDER BY id DESC LIMIT 500`),
   ]);
   return { slow, models, durations: recent.map((r) => Number(r.took_seconds)).sort((a, b) => a - b) };

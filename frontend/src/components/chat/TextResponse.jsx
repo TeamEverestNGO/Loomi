@@ -1,5 +1,6 @@
 // Plain chat answer: Claude-style prose, streaming caret, and a compact sources row.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 import { MarkdownBody } from './MarkdownBody';
 import { CollegeModelCard, parseCollegeModelText } from './CollegeModelCard';
@@ -52,10 +53,50 @@ function Favicon({ host, size = 16 }) {
 export function SourceChips({ sources }) {
   const list = useMemo(() => normalizeSources(sources), [sources]);
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  const btnRef = useRef(null);
+  const panelRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const place = () => {
+      const r = btnRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const w = Math.min(window.innerWidth - 24, 620);
+      const left = Math.min(Math.max(12, r.left), window.innerWidth - w - 12);
+      const spaceBelow = window.innerHeight - r.bottom - 16;
+      const spaceAbove = r.top - 16;
+      const openUp = spaceBelow < 240 && spaceAbove > spaceBelow;
+      setPos({
+        left,
+        width: w,
+        maxHeight: Math.min(360, Math.max(180, openUp ? spaceAbove : spaceBelow)),
+        ...(openUp ? { bottom: window.innerHeight - r.top + 8 } : { top: r.bottom + 8 }),
+      });
+    };
+    place();
+    const onDown = (e) => {
+      if (btnRef.current?.contains(e.target) || panelRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open]);
+
   if (!list.length) return null;
   return (
-    <div>
+    <div className="relative inline-block">
       <button
+        ref={btnRef}
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
@@ -68,27 +109,34 @@ export function SourceChips({ sources }) {
         {list.length} source{list.length > 1 ? 's' : ''}
         <ChevronDown size={13} className={cx('text-muted transition-transform', open && 'rotate-180')} />
       </button>
-      {open && (
-        <ol className="cx-fadein mt-2 grid gap-1.5 sm:grid-cols-2">
-          {list.map((s, i) => (
-            <li key={i}>
-              <a
-                href={s.url || undefined}
-                target="_blank"
-                rel="noreferrer noopener"
-                className={cx('group/src flex h-full gap-2.5 rounded-xl border border-line/70 bg-surface p-2.5 transition-colors hover:border-line hover:bg-sunk/50', focus)}>
-                <span className="mt-0.5 w-4 flex-none text-right font-mono text-[10.5px] text-muted">{i + 1}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="rx-clamp-2 text-[12.5px] font-medium leading-snug text-ink group-hover/src:underline">{s.title}</span>
-                  <span className="mt-1 flex items-center gap-1.5 text-[11.5px] text-muted">
-                    <Favicon host={s.host} size={12} />
-                    <span className="truncate">{s.host}</span>
+      {open && pos && createPortal(
+        <div
+          ref={panelRef}
+          style={pos}
+          className="cx-fadein fixed z-50 overflow-y-auto rounded-2xl border border-line/80 bg-surface/95 p-2.5 shadow-2xl backdrop-blur-xl"
+        >
+          <ol className="grid gap-1.5 sm:grid-cols-2">
+            {list.map((s, i) => (
+              <li key={i}>
+                <a
+                  href={s.url || undefined}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className={cx('group/src flex h-full gap-2.5 rounded-xl border border-line/60 bg-canvas/55 p-2.5 transition-colors hover:border-line hover:bg-sunk/70', focus)}>
+                  <span className="mt-0.5 w-4 flex-none text-right font-mono text-[10.5px] text-muted">{i + 1}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="rx-clamp-2 text-[12.5px] font-medium leading-snug text-ink group-hover/src:underline">{s.title}</span>
+                    <span className="mt-1 flex items-center gap-1.5 text-[11.5px] text-muted">
+                      <Favicon host={s.host} size={12} />
+                      <span className="truncate">{s.host}</span>
+                    </span>
                   </span>
-                </span>
-              </a>
-            </li>
-          ))}
-        </ol>
+                </a>
+              </li>
+            ))}
+          </ol>
+        </div>,
+        document.body
       )}
     </div>
   );

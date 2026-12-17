@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronsLeft, ChevronsRight,
-  Code2, Copy, Download, KeyRound, Link2, Plus, Search, Table2, Trash2, X,
+  Code2, Copy, CornerDownLeft, Download, KeyRound, Link2, Maximize2, Minimize2, Plus, Search, Table2, Trash2, X,
 } from 'lucide-react';
 import { copyToClipboard } from '../../lib/clipboard';
 import { n } from './adminHelpers';
@@ -136,8 +137,38 @@ export function TableDataGrid({
   cols, fkMap, sort, toggleSort, allChecked, toggleAll, loadingRows, rows,
   hasFilter, dq, activeTable, setSearch, currentMeta, openInsert, rowKey,
   checked, focusIdx, setFocusIdx, inspectable, setInspectRow, toggleOne,
-  rowPad, copyCell, openTable,
+  rowPad, copyCell, openTable, onUpdateCell,
 }) {
+  const [editing, setEditing] = useState(null); // { row, col, value, rect, expand }
+  const [savingCell, setSavingCell] = useState(false);
+
+  useEffect(() => {
+    setEditing(null);
+  }, [activeTable, rows]);
+
+  const startCellEdit = (e, r, c) => {
+    e.stopPropagation();
+    if (!inspectable || c.pk > 0 || !onUpdateCell) {
+      copyCell(r[c.name]);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const raw = r[c.name];
+    const value = raw === null || raw === undefined ? '' : (typeof raw === 'object' ? JSON.stringify(raw, null, 2) : String(raw));
+    setEditing({ row: r, col: c, value, rect, expand: value.length > 60 || value.includes('\n') });
+  };
+
+  const commitCell = async (nextVal) => {
+    if (!editing || savingCell) return;
+    setSavingCell(true);
+    try {
+      await onUpdateCell(editing.row, editing.col, nextVal);
+      setEditing(null);
+    } finally {
+      setSavingCell(false);
+    }
+  };
+
   return (
     <div className={`relative min-h-0 flex-1 overflow-auto ${T.base}`}>
       <table className="w-full border-collapse text-left font-mono text-[12px]">
@@ -225,9 +256,9 @@ export function TableDataGrid({
                   return (
                     <td
                       key={c.name}
-                      onDoubleClick={(e) => { e.stopPropagation(); copyCell(val); }}
+                      onDoubleClick={(e) => startCellEdit(e, r, c)}
                       className={`max-w-[300px] truncate border-r px-3 ${rowPad} ${T.line} ${T.soft}`}
-                      title={val == null ? 'NULL' : `${String(val).slice(0, 300)}\n\nDouble-click to copy`}
+                      title={val == null ? 'NULL' : `${String(val).slice(0, 300)}\n\n${inspectable && c.pk === 0 ? 'Double-click to edit cell' : 'Double-click to copy'}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="min-w-0 flex-1 truncate"><Cell value={val} col={c} /></span>
@@ -250,6 +281,81 @@ export function TableDataGrid({
           })}
         </tbody>
       </table>
+
+      {editing && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setEditing(null)} />
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              left: Math.min(Math.max(12, editing.rect.left), window.innerWidth - (editing.expand ? 440 : 340)),
+              top: Math.min(editing.rect.bottom + 4, window.innerHeight - (editing.expand ? 320 : 230)),
+              width: editing.expand ? 420 : Math.max(300, Math.min(360, editing.rect.width + 80)),
+            }}
+            className="fixed z-50 overflow-hidden rounded-lg border border-[#e4e4e7] bg-white shadow-2xl dark:border-[#2e2e2e] dark:bg-[#171717]"
+          >
+            <div className="flex items-center justify-between border-b border-[#e4e4e7] px-3 py-1.5 font-mono text-[11px] dark:border-[#262626]">
+              <span className="truncate font-semibold text-[#18181b] dark:text-[#ededed]">{editing.col.name}</span>
+              <span className={`text-[10px] ${T.muted}`}>{shortType(editing.col.type)}</span>
+            </div>
+            <textarea
+              autoFocus
+              rows={editing.expand ? 9 : 5}
+              value={editing.value}
+              onChange={(e) => setEditing((p) => (p ? { ...p, value: e.target.value } : null))}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') { e.preventDefault(); setEditing(null); }
+                else if (e.key === 'Enter' && (!e.shiftKey || e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  commitCell(editing.value);
+                }
+              }}
+              className="w-full resize-none bg-transparent p-3 font-mono text-xs leading-relaxed text-[#18181b] focus:outline-none dark:text-[#ededed]"
+            />
+            <div className="flex items-center justify-between gap-2 border-t border-[#e4e4e7] bg-[#f8f9fa] px-2.5 py-2 dark:border-[#262626] dark:bg-[#1c1c1c]">
+              <div className="space-y-1 text-[11px] text-[#71717a] dark:text-[#a1a1aa]">
+                <button
+                  type="button"
+                  disabled={savingCell}
+                  onClick={() => commitCell(editing.value)}
+                  className="flex items-center gap-1.5 hover:text-[#18181b] dark:hover:text-white"
+                >
+                  <kbd className="grid h-4 w-4 place-items-center rounded border border-[#d4d4d8] bg-white font-mono text-[9px] dark:border-[#3f3f46] dark:bg-[#262626]"><CornerDownLeft size={9} /></kbd>
+                  <span>Save changes</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  className="flex items-center gap-1.5 hover:text-[#18181b] dark:hover:text-white"
+                >
+                  <kbd className="rounded border border-[#d4d4d8] bg-white px-1 font-mono text-[9px] dark:border-[#3f3f46] dark:bg-[#262626]">Esc</kbd>
+                  <span>Cancel changes</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setEditing((p) => (p ? { ...p, expand: !p.expand } : null))}
+                  title={editing.expand ? 'Shrink' : 'Expand'}
+                  className="grid h-7 w-7 place-items-center rounded border border-[#e4e4e7] bg-white text-[#71717a] hover:text-[#18181b] dark:border-[#2e2e2e] dark:bg-[#222] dark:text-[#a1a1aa] dark:hover:text-white"
+                >
+                  {editing.expand ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                </button>
+                {!editing.col.notnull && (
+                  <button
+                    type="button"
+                    disabled={savingCell}
+                    onClick={() => commitCell(null)}
+                    className="h-7 rounded border border-[#e4e4e7] bg-white px-2.5 text-[11px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5] dark:border-[#2e2e2e] dark:bg-[#222] dark:text-[#ededed] dark:hover:bg-[#2a2a2a]"
+                  >
+                    Set to NULL
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

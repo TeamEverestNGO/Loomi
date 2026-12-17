@@ -105,11 +105,12 @@ def _translate_sql(sql: str) -> tuple[str, bool]:
 class PgCursorWrapper:
     """Wraps a psycopg cursor to expose sqlite3.Cursor-compatible attributes."""
 
-    def __init__(self, rows: Optional[list[PgRow]] = None, lastrowid: Optional[int] = None, rowcount: int = 0):
+    def __init__(self, rows: Optional[list[PgRow]] = None, lastrowid: Optional[int] = None, rowcount: int = 0, description: Any = None):
         self._rows = rows or []
         self._idx = 0
         self.lastrowid = lastrowid
         self.rowcount = rowcount
+        self.description = description
 
     def fetchone(self) -> Optional[PgRow]:
         if self._idx >= len(self._rows):
@@ -182,6 +183,7 @@ class PgConnectionWrapper:
             rowcount = cur.rowcount
             lastrowid = None
             rows: list[PgRow] = []
+            desc = None
             if cur.description is not None:
                 fetched = [PgRow(r) for r in cur.fetchall()]
                 if auto_returning:
@@ -189,7 +191,8 @@ class PgConnectionWrapper:
                         lastrowid = fetched[0]["id"]
                 else:
                     rows = fetched
-            return PgCursorWrapper(rows=rows, lastrowid=lastrowid, rowcount=rowcount)
+                    desc = cur.description
+            return PgCursorWrapper(rows=rows, lastrowid=lastrowid, rowcount=rowcount, description=desc)
 
     def executemany(self, sql: str, seq_of_params: Iterable[Iterable[Any]]) -> PgCursorWrapper:
         pg_sql, _ = _translate_sql(sql)

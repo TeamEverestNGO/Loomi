@@ -3,6 +3,7 @@ import base64
 import json
 import mimetypes
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -275,6 +276,11 @@ def build_system_prompt(skill_prompt: str, knowledge: str, has_doc: bool, has_we
             "IMPORTANT: Keep invoking tool calls directly until the entire task is finished. Never stop to write a narration "
             "like 'Now let me...' or 'Next I will...' without attaching the actual tool call—only reply with plain text once all tool work is done."
         )
+    parts.append(
+        f"Current date: {datetime.now().strftime('%B %d, %Y')}. "
+        "When web search or MCP tool results provide information up to this date, treat them as current reality—"
+        "never say 'As of my knowledge cutoff' or claim something is unreleased if the search results show it is already out."
+    )
     return "\n\n".join(parts)
 
 

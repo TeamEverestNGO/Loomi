@@ -47,6 +47,17 @@ def insert_table_row(table: str, req: InsertRowRequest, user_and_key=Depends(req
         raise HTTPException(status_code=400, detail=f"Insert error: {err}")
 
 
+@router.patch("/tables/{table}/rows/{row_id}")
+def update_generic_table_row(table: str, row_id: int, req: InsertRowRequest, user_and_key=Depends(require_admin)):
+    """Update columns on a single row by id/rowid (admin only)."""
+    try:
+        return schema_admin.update_table_row(table, row_id, req.values)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except Exception as err:
+        raise HTTPException(status_code=400, detail=f"Update error: {err}")
+
+
 @router.delete("/tables/{table}/rows/{row_id}")
 def delete_generic_table_row(table: str, row_id: int, user_and_key=Depends(require_admin)):
     """Delete a row by id/rowid from any table (admin only, takes automatic backup)."""
