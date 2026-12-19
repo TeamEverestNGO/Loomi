@@ -144,29 +144,45 @@ def _list_oauth_pdfs(folder_id: str) -> list[dict[str, Any]]:
     headers = {"Authorization": f"Zoho-oauthtoken {token}"}
     api_base = os.getenv("WORKDRIVE_API_URL", "https://www.zohoapis.com/workdrive/api/v1").rstrip("/")
     pdfs: list[dict[str, Any]] = []
-    next_url: Optional[str] = f"{api_base}/files/{folder_id}/files"
-    while next_url:
-        resp = httpx.get(next_url, headers=headers, timeout=30)
-        if resp.status_code >= 400:
-            body = resp.text
-            if "F7007" in body or "Invalid OAuth scope" in body:
-                raise RuntimeError(
-                    "Zoho OAuth token lacks WorkDrive.files.READ scope (F7007). "
-                    "Add WorkDrive.files.READ to WORKDRIVE_REFRESH_TOKEN in .env, "
-                    "use a WorkDrive External Share Link, or upload PDFs directly."
+    queue: list[str] = [folder_id]
+    seen_folders: set[str] = set()
+    while queue:
+        cur_folder = queue.pop(0)
+        if not cur_folder or cur_folder in seen_folders:
+            continue
+        seen_folders.add(cur_folder)
+        next_url: Optional[str] = f"{api_base}/files/{cur_folder}/files"
+        while next_url:
+            resp = httpx.get(next_url, headers=headers, timeout=30)
+            if resp.status_code >= 400:
+                body = resp.text
+                if "F7007" in body or "Invalid OAuth scope" in body:
+                    raise RuntimeError(
+                        "Zoho OAuth token lacks WorkDrive.files.READ scope (F7007). "
+                        "Add WorkDrive.files.READ to WORKDRIVE_REFRESH_TOKEN in .env, "
+                        "use a WorkDrive External Share Link, or upload PDFs directly."
+                    )
+                resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data") or []
+            for item in items:
+                attrs = item.get("attributes") or {}
+                fid = str(item.get("id") or "").strip()
+                is_dir = bool(
+                    attrs.get("is_folder")
+                    or str(attrs.get("type") or "").lower() == "folder"
+                    or str(item.get("type") or "").lower() in ("folder", "folders")
                 )
-            resp.raise_for_status()
-        payload = resp.json()
-        items = payload.get("data") or []
-        for item in items:
-            attrs = item.get("attributes") or {}
-            name = attrs.get("name") or f"{item.get('id', 'file')}.pdf"
-            if not name.lower().endswith(".pdf"):
-                continue
-            fid = item.get("id")
-            dl_url = f"https://www.zohoapis.com/workdrive/api/v1/download/{fid}"
-            pdfs.append({"file_id": fid, "file_name": name, "dl_url": dl_url})
-        next_url = (payload.get("links") or {}).get("next")
+                if is_dir and fid:
+                    if fid not in seen_folders:
+                        queue.append(fid)
+                    continue
+                name = attrs.get("name") or f"{fid or 'file'}.pdf"
+                if not name.lower().endswith(".pdf") or not fid:
+                    continue
+                dl_url = f"https://www.zohoapis.com/workdrive/api/v1/download/{fid}"
+                pdfs.append({"file_id": fid, "file_name": name, "dl_url": dl_url})
+            next_url = (payload.get("links") or {}).get("next")
     return pdfs
 
 

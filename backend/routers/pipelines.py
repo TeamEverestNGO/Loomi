@@ -165,6 +165,8 @@ async def college_workdrive_webhook(
     file_id = str(
         data.get("file_id")
         or data.get("resource_id")
+        or attrs.get("file_id")
+        or attrs.get("resource_id")
         or (data.get("id") if str(data.get("type") or "").lower() in ("files", "file", "") else "")
         or body.get("file_id")
         or body.get("resource_id")
