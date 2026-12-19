@@ -144,16 +144,23 @@ def _list_oauth_pdfs(folder_id: str) -> list[dict[str, Any]]:
     headers = {"Authorization": f"Zoho-oauthtoken {token}"}
     api_base = os.getenv("WORKDRIVE_API_URL", "https://www.zohoapis.com/workdrive/api/v1").rstrip("/")
     pdfs: list[dict[str, Any]] = []
+    seen_files: set[str] = set()
     queue: list[str] = [folder_id]
     seen_folders: set[str] = set()
+    limit = 50
     while queue:
         cur_folder = queue.pop(0)
         if not cur_folder or cur_folder in seen_folders:
             continue
         seen_folders.add(cur_folder)
-        next_url: Optional[str] = f"{api_base}/files/{cur_folder}/files"
-        while next_url:
-            resp = httpx.get(next_url, headers=headers, timeout=30)
+        offset = 0
+        while True:
+            resp = httpx.get(
+                f"{api_base}/files/{cur_folder}/files",
+                params={"page[limit]": limit, "page[offset]": offset},
+                headers=headers,
+                timeout=30,
+            )
             if resp.status_code >= 400:
                 body = resp.text
                 if "F7007" in body or "Invalid OAuth scope" in body:
@@ -163,7 +170,7 @@ def _list_oauth_pdfs(folder_id: str) -> list[dict[str, Any]]:
                         "use a WorkDrive External Share Link, or upload PDFs directly."
                     )
                 resp.raise_for_status()
-            payload = resp.json()
+            payload = resp.json() if resp.content else {}
             items = payload.get("data") or []
             for item in items:
                 attrs = item.get("attributes") or {}
@@ -178,11 +185,14 @@ def _list_oauth_pdfs(folder_id: str) -> list[dict[str, Any]]:
                         queue.append(fid)
                     continue
                 name = attrs.get("name") or f"{fid or 'file'}.pdf"
-                if not name.lower().endswith(".pdf") or not fid:
+                if not name.lower().endswith(".pdf") or not fid or fid in seen_files:
                     continue
+                seen_files.add(fid)
                 dl_url = f"https://www.zohoapis.com/workdrive/api/v1/download/{fid}"
                 pdfs.append({"file_id": fid, "file_name": name, "dl_url": dl_url})
-            next_url = (payload.get("links") or {}).get("next")
+            if len(items) < limit:
+                break
+            offset += limit
     return pdfs
 
 
@@ -610,11 +620,11 @@ def list_college_dashboard(user_id: Optional[int] = None) -> dict[str, Any]:
     with get_db() as conn:
         if user_id is not None:
             rows = conn.execute(
-                "SELECT * FROM college_extractions WHERE user_id = ? OR user_id IS NULL ORDER BY id DESC LIMIT 200",
+                "SELECT * FROM college_extractions WHERE user_id = ? OR user_id IS NULL ORDER BY id DESC LIMIT 1000",
                 (user_id,),
             ).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM college_extractions ORDER BY id DESC LIMIT 200").fetchall()
+            rows = conn.execute("SELECT * FROM college_extractions ORDER BY id DESC LIMIT 1000").fetchall()
     items = []
     for r in rows:
         d = dict(r)
