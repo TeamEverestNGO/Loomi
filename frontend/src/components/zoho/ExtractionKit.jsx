@@ -5,6 +5,7 @@
  */
 import { isValidElement, useMemo, useRef, useState } from 'react';
 import { ArtifactDoc } from '../chat/MarkdownBody';
+import { SwarmSelect } from '../ui/PixelSwarmDropdown';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy,
   Download, FileText, Loader2, Search, X,
@@ -87,7 +88,10 @@ export function YesNoPill({ value, quiet = false }) {
 
 export const toDate = (s) => {
   if (!s) return null;
-  const d = new Date(String(s).includes('T') || String(s).includes('Z') ? s : String(s).replace(' ', 'T') + 'Z');
+  const raw = String(s).trim();
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const iso = (raw.includes('T') ? raw : raw.replace(' ', 'T')) + (hasTz ? '' : 'Z');
+  const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? null : d;
 };
 export const fmtDate = (s) => {
@@ -393,10 +397,12 @@ export function SearchInput({ value, onChange, placeholder = 'Search…' }) {
 
 export function SortSelect({ value, onChange, sorts }) {
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Sort by"
-      className="h-9 rounded-xl border border-line bg-surface/90 px-2.5 text-xs font-medium text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20">
-      {Object.entries(sorts).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-    </select>
+    <SwarmSelect
+      aria-label="Sort by"
+      value={value}
+      onChange={onChange}
+      options={Object.entries(sorts).map(([k, v]) => ({ value: k, label: v.label }))}
+    />
   );
 }
 

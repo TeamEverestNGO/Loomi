@@ -413,16 +413,16 @@ def extract_college_pdf(
 
         from backend.services.college_zoho_sync import normalize_applicant_id
 
-        applicant_id = str(parsed.get("applicant_id") or "").strip()
-        if not applicant_id:
-            stem = Path(fname).stem
-            if "TEMP-" in stem.upper():
-                applicant_id = stem
-        applicant_id = normalize_applicant_id(applicant_id)
+        applicant_id = normalize_applicant_id(parsed.get("applicant_id") or "")
+        m_fname = re.search(r"TEMP-\d{4}-\d+", fname, re.I)
+        if m_fname and not re.match(r"^TEMP-\d{4}-\d+$", applicant_id, re.I):
+            applicant_id = m_fname.group(0).upper()
         if applicant_id:
             parsed["applicant_id"] = applicant_id
         token_number = str(parsed.get("token_number") or "").strip()
-        student_name = str(parsed.get("student_name") or "").strip()
+        student_name = re.sub(r"^[#\s•*.\-]+", "", str(parsed.get("student_name") or "")).strip()
+        if student_name:
+            parsed["student_name"] = student_name
         interviewer_name = str(parsed.get("interviewer_name") or "").strip()
         fb = parsed.get("family_background") or {}
         inc = parsed.get("income_details") or {}

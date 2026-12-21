@@ -6,7 +6,7 @@ import {
   Avatar, DetailHeader, EmptyState, ErrorBanner, ExternalLinkChip,
   OutputBlock, Page, Skeleton, StatusPill, downloadCsv, fmtDate,
 } from './ExtractionKit';
-import ExtractionTable from './ExtractionTable'; // swap back to './ExtractionTable' for the floating-row layout
+import ExtractionTable, { StatusBadge } from './ExtractionTable';
 import FeeRequestBento from './FeeRequestBento';
 
 const SORTS = {
@@ -27,9 +27,9 @@ const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outli
 
 // One tone per outcome. The dot carries the colour, the label stays readable.
 const PILL_TONES = {
-  ok: { box: 'bg-ok/10 text-ok ring-ok/25', quiet: 'text-ok', dot: 'bg-ok' },
-  reject: { box: 'bg-danger/10 text-danger ring-danger/25', quiet: 'text-danger', dot: 'bg-danger' },
-  review: { box: 'bg-marker/15 text-ink ring-marker/40', quiet: 'text-marker', dot: 'bg-marker' },
+  ok: { box: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 ring-emerald-500/25', quiet: 'text-ok', dot: 'bg-emerald-500' },
+  reject: { box: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 ring-rose-500/25', quiet: 'text-danger', dot: 'bg-rose-500' },
+  review: { box: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 ring-amber-500/30', quiet: 'text-marker', dot: 'bg-amber-500' },
   neutral: { box: 'bg-ink/5 text-muted ring-line', quiet: 'text-muted', dot: 'bg-muted' },
 };
 
@@ -42,7 +42,7 @@ const shortVerdict = (s) =>
     .replace(/^Need to Review$/i, 'Review')
     .replace(/^Need Review$/i, 'Review');
 
-function DocVerificationPill({ status, quiet = false }) {
+function DocVerificationPill({ status, quiet = false, compact = false }) {
   const s = String(status || '').trim();
   if (!s) return <span className="text-xs text-muted">—</span>;
   const tone = /^Extracted |^AI Soft Copy Approved$/i.test(s)
@@ -63,15 +63,30 @@ function DocVerificationPill({ status, quiet = false }) {
   }
   return (
     <span title={s}
-      className={`inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium leading-none ring-1 ring-inset ${t.box}`}>
+      className={`inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full ${compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1 text-[11px]'} font-semibold leading-none ring-1 ring-inset ${t.box}`}>
       <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${t.dot}`} />
-      <span className="truncate">{s}</span>
+      <span className="truncate">{compact ? shortVerdict(s) : s}</span>
     </span>
   );
 }
 
-// Uses the document verdict when there is one, otherwise the subagent status.
-const DocPill = ({ doc, fallback }) => (doc ? <DocVerificationPill quiet status={doc} /> : <StatusPill quiet status={fallback} />);
+// Uses the document verdict with StatusBadge (icon + label), otherwise the subagent status.
+const DocPill = ({ doc, fallback }) => {
+  const s = String(doc || '').trim();
+  if (!s) return <StatusBadge value={fallback} size="sm" />;
+  const tone = /^Extracted |^AI Soft Copy Approved$/i.test(s)
+    ? 'success'
+    : /^Invalid Image$|^AI Soft Copy Rejected$/i.test(s)
+      ? 'danger'
+      : /^Need to Review$|^AI Need Review$/i.test(s)
+        ? 'warning'
+        : 'neutral';
+  return (
+    <span title={s} className="inline-flex max-w-full">
+      <StatusBadge value={s} tone={tone} label={shortVerdict(s)} size="sm" />
+    </span>
+  );
+};
 
 function Section({ title, hint, right, className = '', children }) {
   return (
@@ -234,6 +249,7 @@ export default function FeeRequestAgentPanel({ tab = 'dashboard', setTab, notify
   if (tab === 'extractions') {
     return (
       <ExtractionTable
+        compact
         view={view}
         title="Fee requests"
         placeholder="Search Scholar ID, Name, Course…"
@@ -241,32 +257,26 @@ export default function FeeRequestAgentPanel({ tab = 'dashboard', setTab, notify
         onExport={() => downloadCsv('fee_request_extractions.csv', ['zoho_record_id', 'scholar_id', 'scholar_name', 'course_name', 'college_name', 'bill_doc_status', 'bank_doc_status', 'bonafide_doc_status', 'ai_softcopy_status', 'zoho_push_status', 'status', 'updated_at'], view.all)}
         filters={[
           { id: 'all', label: 'All', count: stats.total },
-          { id: 'completed', label: 'Completed', count: stats.completed },
-          { id: 'in_progress', label: 'Running', count: stats.in_progress },
-          { id: 'error', label: 'Issues', count: issues },
+          { id: 'completed', label: 'Completed', count: stats.completed, tone: 'success' },
+          { id: 'in_progress', label: 'Running', count: stats.in_progress, tone: 'running' },
+          { id: 'error', label: 'Issues', count: issues, tone: 'danger' },
         ]}
+        rowTone={(r) => (FILTERS.error(r) ? 'danger' : FILTERS.in_progress(r) ? 'running' : r.status === 'completed' ? 'success' : undefined)}
         error={error}
         rowKey={(r) => r.zoho_record_id}
         loading={loading && !data}
         onRowClick={(r) => open(r.zoho_record_id)}
         empty={records.length ? <p className="px-4 py-10 text-center text-sm text-muted">No fee requests match your filter or search.</p> : emptyState}
         columns={[
-          // Name and ID share one cell, so the table stays narrow and the ID never breaks across lines
-          {
-            key: 'scholar_name', header: 'Scholar', primary: true,
-            render: (r) => (
-              <span className="flex flex-col">
-                <span className="font-semibold text-ink">{r.scholar_name || r.scholar_id || r.zoho_record_id}</span>
-                {r.scholar_name && <span className="font-mono text-xs tabular-nums text-muted">{r.scholar_id || r.zoho_record_id}</span>}
-              </span>
-            ),
-          },
-          { key: 'course', header: 'Course / Sem', muted: true, render: (r) => [r.course_name, r.fees_sem].filter(Boolean).join(' · ') || '—' },
-          { key: 'bill_status', header: 'Bill Receipt', render: (r) => <DocPill doc={r.bill_doc_status} fallback={r.bill_status} /> },
-          { key: 'bank_status', header: 'Bank Passbook', render: (r) => <DocPill doc={r.bank_doc_status} fallback={r.bank_status} /> },
-          { key: 'bonafide_status', header: 'Bonafide', render: (r) => <DocPill doc={r.bonafide_doc_status} fallback={r.bonafide_status} /> },
-          { key: 'ai_softcopy_status', header: 'AI Soft Copy', render: (r) => <DocPill doc={r.ai_softcopy_status} fallback={r.status} /> },
-          { key: 'updated_at', header: 'Updated', muted: true, render: (r) => fmtDate(r.updated_at) },
+          { key: 'scholar_name', header: 'Scholar', primary: true, width: 'minmax(0,1.25fr)', render: (r) => <span className="block truncate" title={r.scholar_name || ''}>{r.scholar_name || r.scholar_id || r.zoho_record_id}</span> },
+          { key: 'scholar_id', header: 'Scholar ID', mono: true, width: 'minmax(0,1.1fr)', render: (r) => <span className="block truncate" title={r.scholar_id || ''}>{r.scholar_id || r.zoho_record_id || '—'}</span> },
+          { key: 'course_name', header: 'Course', muted: true, width: 'minmax(0,1.2fr)', render: (r) => <span className="block truncate" title={r.course_name || ''}>{r.course_name || '—'}</span> },
+          { key: 'fees_sem', header: 'Sem', mono: true, muted: true, width: 'minmax(0,0.65fr)', render: (r) => <span className="block truncate">{r.fees_sem || '—'}</span> },
+          { key: 'bill_status', header: 'Bill', width: 'minmax(0,0.9fr)', render: (r) => <DocPill doc={r.bill_doc_status} fallback={r.bill_status} /> },
+          { key: 'bank_status', header: 'Bank', width: 'minmax(0,0.9fr)', render: (r) => <DocPill doc={r.bank_doc_status} fallback={r.bank_status} /> },
+          { key: 'bonafide_status', header: 'Bonafide', width: 'minmax(0,0.9fr)', render: (r) => <DocPill doc={r.bonafide_doc_status} fallback={r.bonafide_status} /> },
+          { key: 'ai_softcopy_status', header: 'AI Copy', width: 'minmax(0,0.9fr)', render: (r) => <DocPill doc={r.ai_softcopy_status} fallback={r.status} /> },
+          { key: 'updated_at', header: 'Updated', muted: true, width: 'minmax(0,0.95fr)', render: (r) => <span className="whitespace-nowrap">{fmtDate(r.updated_at)}</span> },
         ]}
       />
     );

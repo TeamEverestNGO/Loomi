@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen, Check, Copy, FileText, Globe, Plug, Plus, Search, Sparkles, Trash2, Upload, Users, X,
 } from 'lucide-react';
-import Modal, { ConfirmDialog, ModalFooter, ModalSplit } from '../ui/Modal';
+import { ConfirmDialog } from '../ui/Modal';
 import {
   Button, Chip, EmptyState, Field, ToggleCard, fieldCls, focusRing, useArmed, useUnsavedGuard,
 } from '../ui/kit';
@@ -77,7 +77,20 @@ const sig = (f) => JSON.stringify([
 
 const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
 
-export default function SkillsModal({ open, onClose, textModels = [], onChanged, notify }) {
+// A settings-page row: short explanation on the left, the controls on the right.
+function Section({ title, desc, children }) {
+  return (
+    <section className="grid gap-4 border-b border-line py-7 last:border-b-0 md:grid-cols-[200px_minmax(0,1fr)] md:gap-10">
+      <div>
+        <h2 className="text-sm font-semibold text-ink">{title}</h2>
+        {desc && <p className="mt-1 text-xs leading-relaxed text-muted">{desc}</p>}
+      </div>
+      <div className="min-w-0 space-y-4">{children}</div>
+    </section>
+  );
+}
+
+export default function SkillsPage({ onClose, textModels = [], onChanged, notify }) {
   const defaultModel = textModels[0]?.id || FALLBACK_MODEL;
   const defaultRef = useRef(defaultModel);
   defaultRef.current = defaultModel;
@@ -96,6 +109,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
 
   const nameRef = useRef(null);
   const formRef = useRef(null);
+  const scrollRef = useRef(null);
   const dragDepth = useRef(0);
 
   const dirty = useMemo(() => sig(form) !== sig(saved), [form, saved]);
@@ -134,6 +148,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
     setSaved(f);
     setFiles([]);
     setTouched(false);
+    scrollRef.current?.scrollTo({ top: 0 });
   };
 
   const startNew = () => {
@@ -141,22 +156,26 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
     setTimeout(() => nameRef.current?.focus(), 0);
   };
 
-  const requestClose = () => guard('Your changes have not been saved. Close anyway?', 'Close without saving', () => onClose?.());
+  const discard = () => {
+    setForm(saved);
+    setFiles([]);
+    setTouched(false);
+  };
 
-  // Reset only when the modal opens. Re-running on every textModels change used to wipe unsaved edits.
+  const requestClose = () => guard('Your changes have not been saved. Leave anyway?', 'Leave without saving', () => onClose?.());
+
+  // Load data once when the page mounts.
   useEffect(() => {
-    if (!open) return;
     load();
     loadForm(blank(defaultRef.current));
     setQuery('');
     resetGuard();
     clearDelete();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, []);
 
-  // Ctrl/Cmd+S saves while the modal is open and no confirm dialog is covering it.
+  // Ctrl/Cmd+S saves while no confirm dialog is covering the page.
   useEffect(() => {
-    if (!open) return undefined;
     const onKey = (e) => {
       if (dialog.open) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
@@ -166,7 +185,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, dialog.open]);
+  }, [dialog.open]);
 
   const readFile = useCallback(async (file) => {
     if (!file) return;
@@ -225,6 +244,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
       setSaved(blank(defaultRef.current)); // marks the copy as unsaved
       setFiles([]);
       setTouched(false);
+      scrollRef.current?.scrollTo({ top: 0 });
       setTimeout(() => { nameRef.current?.focus(); nameRef.current?.select(); }, 0);
     });
   };
@@ -299,12 +319,13 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
   const kbBar = kbLen > KB_SOFT_LIMIT ? 'bg-danger' : kbPct > 70 ? 'bg-amber-500' : 'bg-accent';
   const canSave = !saving && !!nameTrim && !nameClash && (!form.id || dirty);
 
+  /* ---------- Left: models list ---------- */
   const list = (
-    <>
+    <aside className="flex max-h-64 min-h-0 flex-none flex-col border-b border-line bg-sunk/30 lg:max-h-none lg:w-80 lg:border-b-0 lg:border-r">
       <div className="flex flex-none items-center justify-between px-4 pb-2 pt-4">
-        <h3 className="text-sm font-semibold text-ink">
+        <h2 className="text-sm font-semibold text-ink">
           Your models <span className="font-normal text-muted">({skills.length})</span>
-        </h3>
+        </h2>
         <Button
           variant="soft"
           size="sm"
@@ -328,7 +349,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
         </div>
       )}
 
-      <div className="max-h-56 min-h-0 flex-1 overflow-y-auto px-3 pb-4 md:max-h-none">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
         {loading && skills.length === 0 ? (
           <div className="space-y-2" role="status" aria-label="Loading skilled models">
             {[0, 1, 2].map((i) => <div key={i} className="skeleton h-[72px]" />)}
@@ -350,10 +371,10 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                     type="button"
                     onClick={() => choose(s)}
                     aria-current={on ? 'true' : undefined}
-                    className={`relative block w-full overflow-hidden rounded-2xl border p-3 pr-[4.5rem] text-left transition-[border-color,background-color,transform,box-shadow] duration-200 active:scale-[0.99] ${focusRing} ${
+                    className={`relative block w-full overflow-hidden rounded-xl border p-3 pr-[4.5rem] text-left transition-[border-color,background-color,box-shadow] duration-200 ${focusRing} ${
                       on
-                        ? 'border-accent/70 bg-accent/12 shadow-sm backdrop-blur-md'
-                        : 'border-white/60 dark:border-white/12 bg-white/45 dark:bg-white/[0.06] backdrop-blur-md hover:-translate-y-px hover:border-accent/50 hover:bg-white/65 dark:hover:bg-white/10 hover:shadow-sm'
+                        ? 'border-accent/70 bg-accent/12 shadow-sm'
+                        : 'border-line bg-surface/70 hover:border-accent/50 hover:bg-surface'
                     }`}>
                     <span
                       aria-hidden="true"
@@ -410,44 +431,39 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
           </ul>
         )}
       </div>
-    </>
+    </aside>
   );
 
-  const footerNote = dirty ? (
-    'You have unsaved changes'
+  /* ---------- Right: editor ---------- */
+  const statusNote = dirty ? (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted">
+      <span className="sk-pulse h-2 w-2 rounded-full bg-amber-500" /> You have unsaved changes
+    </span>
   ) : form.id ? (
-    <span key={justSaved} className="inline-flex items-center gap-1">
-      <Check size={12} className={`text-ok ${justSaved ? 'sk-pop' : ''}`} /> Saved
+    <span key={justSaved} className="inline-flex items-center gap-1 text-xs text-muted">
+      <Check size={12} className={`text-ok ${justSaved ? 'sk-pop' : ''}`} /> All changes saved
     </span>
   ) : (
-    ''
+    <span className="text-xs text-muted">Not saved yet</span>
   );
 
-  return (
-    <>
-      <Modal
-        open={open}
-        onClose={requestClose}
-        title="Skilled models"
-        description="Give a model its own instructions and reference documents."
-        icon={Sparkles}
-        size="xl"
-        initialFocusRef={nameRef}>
-        <style>{MOTION_CSS}</style>
-        <ModalSplit ratio="2-3" side={list}>
-          <form ref={formRef} onSubmit={handleSave} noValidate className="flex min-h-0 flex-1 flex-col">
-            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="truncate text-sm font-semibold text-ink">
-                  {form.id ? `Edit “${saved.name || form.name}”` : 'New skilled model'}
-                </p>
-                {dirty && (
-                  <span className="sk-fade inline-flex flex-none items-center gap-1.5 text-[11px] font-medium text-muted">
-                    <span className="sk-pulse h-2 w-2 rounded-full bg-amber-500" /> Unsaved
-                  </span>
-                )}
-              </div>
+  const editor = (
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <form ref={formRef} onSubmit={handleSave} noValidate className="flex min-h-0 flex-1 flex-col">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-4xl px-4 pb-10 pt-6 sm:px-8">
+            <div className="border-b border-line pb-5">
+              <h2 className="truncate font-display text-xl font-bold tracking-tight text-ink">
+                {form.id ? `Edit “${saved.name || form.name}”` : 'New skilled model'}
+              </h2>
+              <p className="mt-1 text-sm text-muted">
+                {form.id
+                  ? 'Changes apply to new chats that use this model.'
+                  : 'Name it, tell it how to behave, and add any reference material.'}
+              </p>
+            </div>
 
+            <Section title="Basics" desc="How this model appears in the model picker.">
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field
                   label="Name"
@@ -478,7 +494,9 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                   </select>
                 </Field>
               </div>
+            </Section>
 
+            <Section title="Instructions" desc="Tell the model how to behave in every chat.">
               <Field
                 label="Instructions"
                 htmlFor="sk-prompt"
@@ -489,7 +507,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                 )}>
                 <textarea
                   id="sk-prompt"
-                  rows={4}
+                  rows={6}
                   value={form.system_prompt}
                   onChange={(e) => setForm((f) => ({ ...f, system_prompt: e.target.value }))}
                   placeholder="How should this model behave? For example: answer in short bullet points and always show prices in ₹."
@@ -504,9 +522,11 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                   ))}
                 </div>
               </Field>
+            </Section>
 
+            <Section title="Knowledge base" desc="Reference facts the model can use when it answers. Optional.">
               <Field
-                label="Knowledge base"
+                label="Reference text"
                 htmlFor="sk-kb"
                 optional
                 right={(
@@ -519,7 +539,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                         Clear
                       </button>
                     )}
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/60 dark:border-white/15 bg-white/45 dark:bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-ink transition-[border-color,transform] duration-200 hover:border-accent focus-within:border-accent active:scale-95">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink transition-[border-color,transform] duration-200 hover:border-accent focus-within:border-accent active:scale-95">
                       <Upload size={11} /> Add files
                       <input type="file" multiple accept=".txt,.md,.csv,.json,.log" className="sr-only" onChange={onPick} />
                     </label>
@@ -552,7 +572,7 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                   onDrop={onDrop}>
                   <textarea
                     id="sk-kb"
-                    rows={7}
+                    rows={10}
                     value={form.knowledge_base}
                     onChange={(e) => setForm((f) => ({ ...f, knowledge_base: e.target.value }))}
                     placeholder="Paste price lists, policies or reference facts, or drop .txt, .md, .csv and .json files here."
@@ -578,7 +598,9 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                   {kbLen > KB_SOFT_LIMIT && '. This is long and will slow every answer. Keep only what the model needs.'}
                 </p>
               </Field>
+            </Section>
 
+            <Section title="Tools" desc="Extra abilities the model can use while answering.">
               <ToggleCard
                 icon={Globe}
                 title="Search the web by default"
@@ -587,37 +609,12 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                 onChange={(val) => setForm((f) => ({ ...f, web_search_default: val }))}
               />
 
-              <div className="space-y-2.5 rounded-2xl border border-white/60 dark:border-white/15 bg-white/40 dark:bg-white/[0.06] px-3.5 py-3">
-                <ToggleCard
-                  icon={Users}
-                  title="Share with everyone on Team Everest"
-                  desc="All signed-in teammates can use this skill in chat and duplicate it."
-                  checked={!!form.is_shared}
-                  onChange={(val) => setForm((f) => ({ ...f, is_shared: val }))}
-                />
-                {!form.is_shared && (
-                  <div>
-                    <label htmlFor="sk-shared-emails" className="block text-[11px] font-semibold text-muted">
-                      Or share with specific teammates (optional emails)
-                    </label>
-                    <input
-                      id="sk-shared-emails"
-                      type="text"
-                      value={form.shared_with_text || ''}
-                      onChange={(e) => setForm((f) => ({ ...f, shared_with_text: e.target.value }))}
-                      placeholder="sneha@teameverest.ngo, abhishek.nair@teameverest.ngo"
-                      className={`${fieldCls} mt-1 py-1.5 text-xs`}
-                    />
-                  </div>
-                )}
-              </div>
-
               {mcpList.length > 0 && (
-                <div className="rounded-2xl border border-white/60 dark:border-white/15 bg-white/40 dark:bg-white/[0.06] px-3.5 py-3">
+                <div>
                   <div className="mb-2 flex items-center gap-2">
                     <Plug size={14} className="text-accent" />
                     <span className="text-xs font-semibold text-ink">
-                      Attached MCP Connectors <span className="font-normal text-muted">(optional)</span>
+                      MCP connectors <span className="font-normal text-muted">(optional)</span>
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -638,10 +635,45 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                   </div>
                 </div>
               )}
-            </div>
+            </Section>
 
-            <ModalFooter note={footerNote}>
-              <Button variant="ghost" onClick={requestClose}>Close</Button>
+            <Section title="Sharing" desc="Choose who else can use this model.">
+              <ToggleCard
+                icon={Users}
+                title="Share with everyone on Team Everest"
+                desc="All signed-in teammates can use this skill in chat and duplicate it."
+                checked={!!form.is_shared}
+                onChange={(val) => setForm((f) => ({ ...f, is_shared: val }))}
+              />
+              {!form.is_shared && (
+                <div>
+                  <label htmlFor="sk-shared-emails" className="block text-[11px] font-semibold text-muted">
+                    Or share with specific teammates (optional emails)
+                  </label>
+                  <input
+                    id="sk-shared-emails"
+                    type="text"
+                    value={form.shared_with_text || ''}
+                    onChange={(e) => setForm((f) => ({ ...f, shared_with_text: e.target.value }))}
+                    placeholder="sneha@teameverest.ngo, abhishek.nair@teameverest.ngo"
+                    className={`${fieldCls} mt-1 h-10 text-xs`}
+                  />
+                </div>
+              )}
+            </Section>
+          </div>
+        </div>
+
+        {/* Sticky action bar */}
+        <div className="flex-none border-t border-line bg-surface/95 backdrop-blur-sm">
+          <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 px-4 py-3 sm:px-8">
+            <div className="min-w-0 truncate">{statusNote}</div>
+            <div className="flex flex-none items-center gap-2">
+              {dirty && (
+                <Button variant="ghost" onClick={discard} disabled={saving}>
+                  {form.id ? 'Discard changes' : 'Clear form'}
+                </Button>
+              )}
               <Button
                 type="submit"
                 variant="primary"
@@ -651,12 +683,33 @@ export default function SkillsModal({ open, onClose, textModels = [], onChanged,
                 className="min-w-[8.5rem]">
                 {saving ? 'Saving…' : form.id ? 'Save changes' : 'Create model'}
               </Button>
-            </ModalFooter>
-          </form>
-        </ModalSplit>
-      </Modal>
+            </div>
+          </div>
+        </div>
+      </form>
+    </main>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface/90 backdrop-blur-sm">
+      <style>{MOTION_CSS}</style>
+
+      <header className="flex flex-none items-center gap-3 border-b border-line px-4 py-3 sm:px-8">
+        <span className="grid h-9 w-9 flex-none place-items-center rounded-xl bg-accent/12 text-accent">
+          <Sparkles size={17} />
+        </span>
+        <div className="min-w-0">
+          <h1 className="truncate font-display text-lg font-bold tracking-tight text-ink">Skilled models</h1>
+          <p className="truncate text-xs text-muted">Give a model its own instructions and reference documents.</p>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        {list}
+        {editor}
+      </div>
 
       <ConfirmDialog {...dialog} />
-    </>
+    </div>
   );
 }

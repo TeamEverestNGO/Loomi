@@ -1,28 +1,34 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronRight, Download, FilterX, Info, Search, X } from 'lucide-react';
+import {
+  AlertTriangle, CheckCircle2, ChevronRight, Clock, Download, FilterX, Info,
+  Loader2, Minus, Search, X, XCircle,
+} from 'lucide-react';
 import { ErrorBanner, Page, Pagination, SelectionBar, Skeleton } from './ExtractionKit';
+import { SwarmSelect } from '../ui/PixelSwarmDropdown';
 
 /**
- * ExtractionTableBento: a second layout for the shared extraction table, matching the bento dashboard.
- * Same props as ExtractionTable, so it is a drop-in replacement:
- *   import ExtractionTable from './ExtractionTableBento';
+ * ExtractionTableBento (v2): drop-in replacement for ExtractionTable. All previous props still work.
  *
- *  ┌──────────────────────────────────────────────────────────────┐
- *  │ 248 records                     [search…] [sort ▾] [CSV]      │  sticky header
- *  │ ( All 248 | Completed 230 | Running 10 | Issues 8 )          │  segmented filter
- *  ├──────────────────────────────────────────────────────────────┤
- *  │ Scholar        Course   Bill   Bank   …   Updated            │
- *  │ ▌Sapna Kumari  BCA·S2   ● ok   ● bad  …   16 Dec          ›  │  divided rows
- *  ├──────────────────────────────────────────────────────────────┤
- *  │ Showing 1–10 of 248                         ‹ Page 1 of 25 ›  │
- *  └──────────────────────────────────────────────────────────────┘
+ * What's new
+ *  - Status system: <StatusBadge /> (exported) with 6 tones, icons + text (never colour alone),
+ *    a live spinner for "running", auto-detected from the cell value.
+ *  - Column options:
+ *      { status: true }                      render the value as a status badge (tone inferred)
+ *      { status: true, tone: (row) => 'danger' }   force a tone
+ *      { status: true, statusMap: { 1: { tone: 'success', label: 'Paid' } } }   map raw values
+ *      { sub: (row) => 'BCA · Sem 2' }       secondary line under the primary cell
+ *  - Optional prop `rowTone={(row) => 'danger'}` tints the row's left edge by health.
+ *  - Filters may carry `tone` ('success' | 'running' | 'warning' | 'danger' | 'info' | 'neutral').
+ *    Otherwise it is inferred from the label. Tabs get a status dot, and a proportional
+ *    status bar under the tabs shows the overall health at a glance (click a segment to filter).
+ *
  *  "/" focuses search, Esc clears the selection.
  */
 
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
 const LINK = `rounded-md font-semibold text-accent underline-offset-2 hover:underline ${FOCUS}`;
-const CHECKBOX = `h-[18px] w-[18px] cursor-pointer rounded accent-accent ${FOCUS}`;
-const MONO = { fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.04em' };
+const CHECKBOX = `h-[18px] w-[18px] cursor-pointer rounded-md accent-accent ${FOCUS}`;
+const NUM = { fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em' };
 const PILL_BTN = `inline-flex min-h-8 items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-3 text-xs font-semibold text-accent transition-colors hover:bg-accent/20 ${FOCUS}`;
 
 // Lets the full-row button receive clicks, while real controls inside a cell stay clickable.
@@ -31,10 +37,67 @@ const PASS_THROUGH = 'pointer-events-none [&_a]:pointer-events-auto [&_button]:p
 const fmt = (n) => Math.round(n).toLocaleString('en-US');
 const ease = (t) => 1 - Math.pow(1 - t, 3);
 
+/* ───────────────────────────── Status system ───────────────────────────── */
+
+// Full class strings so Tailwind can see them.
+export const TONES = {
+  success: { label: 'Completed', icon: CheckCircle2, dot: 'bg-ok', bar: 'bg-ok', pill: 'bg-ok/12 text-ok ring-ok/25' },
+  running: { label: 'Running', icon: Loader2, dot: 'bg-accent', bar: 'bg-accent', pill: 'bg-accent/12 text-accent ring-accent/25' },
+  warning: { label: 'Pending', icon: Clock, dot: 'bg-marker', bar: 'bg-marker', pill: 'bg-marker/15 text-marker ring-marker/30' },
+  danger: { label: 'Failed', icon: XCircle, dot: 'bg-danger', bar: 'bg-danger', pill: 'bg-danger/12 text-danger ring-danger/25' },
+  info: { label: 'Review', icon: AlertTriangle, dot: 'bg-accent', bar: 'bg-accent/70', pill: 'bg-accent/10 text-accent ring-accent/25' },
+  neutral: { label: 'None', icon: Minus, dot: 'bg-muted/60', bar: 'bg-muted/50', pill: 'bg-ink/[0.05] text-muted ring-line' },
+};
+
+export function inferTone(value) {
+  if (value === true) return 'success';
+  if (value === false) return 'danger';
+  const s = String(value ?? '').trim().toLowerCase();
+  if (!s) return 'neutral';
+  if (/inactive|draft|archiv|skipp|^n\/?a$|^none$|^-$/.test(s)) return 'neutral';
+  if (/fail|error|issue|invalid|reject|mismatch|overdue|missing|declin|\bbad\b|^no$/.test(s)) return 'danger';
+  if (/running|process|progress|sync|extract|upload/.test(s)) return 'running';
+  if (/pending|wait|queue|partial|hold|retry|scheduled/.test(s)) return 'warning';
+  if (/review|check|verify needed|flag/.test(s)) return 'info';
+  if (/^ok$|^yes$|complet|success|paid|verified|approved|pass|done|active/.test(s)) return 'success';
+  return 'neutral';
+}
+
+const prettify = (v) => {
+  if (v === true) return 'Yes';
+  if (v === false) return 'No';
+  const s = String(v ?? '').replace(/[_-]+/g, ' ').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+};
+
+/** Status pill: icon + text, with a live spinner for "running". */
+export function StatusBadge({ value, tone, label, size = 'md', className = '' }) {
+  const t = TONES[tone] ? tone : inferTone(value);
+  const { icon: Icon, pill } = TONES[t];
+  const text = label ?? prettify(value) ?? TONES[t].label;
+  return (
+    <span
+      className={`inline-flex max-w-full items-center gap-1.5 rounded-full font-semibold ring-1 ring-inset ${pill} ${size === 'sm' ? 'h-5 px-2 text-[11px]' : 'h-6 px-2.5 text-xs'} ${className}`}>
+      <Icon size={size === 'sm' ? 11 : 13} strokeWidth={2.5} aria-hidden="true"
+        className={`flex-none ${t === 'running' ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+      <span className="truncate">{text}</span>
+    </span>
+  );
+}
+
+/* ───────────────────────────── Helpers ───────────────────────────── */
+
+const isEmpty = (v) => v === null || v === undefined || v === '';
+
 const cellValue = (c, r) => {
   if (c.render) return c.render(r);
   const v = r[c.key];
-  if (v === null || v === undefined || v === '') return <span className="text-muted/70">—</span>;
+  if (c.status) {
+    if (isEmpty(v)) return <StatusBadge tone="neutral" label="Not set" />;
+    const mapped = c.statusMap?.[v];
+    return <StatusBadge value={v} tone={c.tone?.(r) ?? mapped?.tone} label={mapped?.label} />;
+  }
+  if (isEmpty(v)) return <span className="text-muted/60">—</span>;
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   return v; // 0 stays 0
 };
@@ -78,7 +141,7 @@ function useReducedMotion() {
   return r;
 }
 
-function CountUp({ value, duration = 800 }) {
+function CountUp({ value, duration = 700 }) {
   const ref = useRef(null);
   const from = useRef(0);
   const reduce = useReducedMotion();
@@ -97,10 +160,12 @@ function CountUp({ value, duration = 800 }) {
     raf = requestAnimationFrame(f);
     return () => cancelAnimationFrame(raf);
   }, [value, duration, reduce]);
-  return <span ref={ref}>0</span>;
+  return <span ref={ref}>{fmt(value)}</span>;
 }
 
-/** Filter tabs with a sliding thumb and a live count on each tab. */
+const filterTone = (f) => f.tone || (f.id === 'all' ? null : inferTone(`${f.id} ${f.label}`));
+
+/** Filter tabs with a sliding thumb, a status dot and a live count on each tab. */
 function FilterTabs({ filters, value, onChange }) {
   const refs = useRef([]);
   const [thumb, setThumb] = useState({ x: 0, w: 0 });
@@ -110,21 +175,56 @@ function FilterTabs({ filters, value, onChange }) {
     if (b) setThumb({ x: b.offsetLeft, w: b.offsetWidth });
   }, [active, filters]);
   return (
-    <div className="-mx-1 overflow-x-auto px-1 pb-1">
-      <div role="tablist" aria-label="Filter records" className="relative inline-flex h-9 rounded-xl bg-ink/[0.06] p-[3px]">
+    <div className="-mx-1 overflow-x-auto px-1 py-0.5">
+      <div role="tablist" aria-label="Filter records" className="relative inline-flex h-10 rounded-2xl bg-ink/[0.05] p-1">
         <div aria-hidden="true"
-          className="absolute bottom-[3px] top-[3px] rounded-[9px] bg-surface shadow-sm ring-1 ring-line transition-[transform,width] duration-300 [transition-timing-function:cubic-bezier(.2,.9,.25,1)] motion-reduce:transition-none"
-          style={{ width: thumb.w, transform: `translateX(${thumb.x - 3}px)`, left: 3 }} />
-        {filters.map((f, i) => (
-          <button key={f.id} ref={(el) => { refs.current[i] = el; }} role="tab" type="button" aria-selected={i === active} onClick={() => onChange(f.id)}
-            className={`relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3.5 text-[13px] font-medium tracking-[-0.01em] transition-colors ${FOCUS} ${i === active ? 'text-ink' : 'text-muted hover:text-ink'}`}>
-            {f.label}
-            {f.count !== undefined && (
-              <span className={`rounded-full px-1.5 py-px font-mono text-[10.5px] leading-4 ${i === active ? 'bg-ink/[0.08] text-ink' : 'bg-transparent text-muted'}`} style={MONO}>{f.count}</span>
-            )}
-          </button>
-        ))}
+          className="absolute bottom-1 top-1 rounded-xl bg-surface shadow-[0_1px_2px_rgba(0,0,0,.08),0_0_0_1px_var(--tw-ring-color)] ring-line transition-[transform,width] duration-300 [transition-timing-function:cubic-bezier(.2,.9,.25,1)] motion-reduce:transition-none"
+          style={{ width: thumb.w, transform: `translateX(${thumb.x - 4}px)`, left: 4 }} />
+        {filters.map((f, i) => {
+          const tone = filterTone(f);
+          const on = i === active;
+          return (
+            <button key={f.id} ref={(el) => { refs.current[i] = el; }} role="tab" type="button" aria-selected={on} onClick={() => onChange(f.id)}
+              className={`relative z-10 inline-flex items-center gap-2 whitespace-nowrap rounded-xl px-3.5 text-[13px] font-medium transition-colors ${FOCUS} ${on ? 'text-ink' : 'text-muted hover:text-ink'}`}>
+              {tone && (
+                <span aria-hidden="true" className="relative grid size-2 place-items-center">
+                  {tone === 'running' && <span className={`absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:hidden ${TONES[tone].dot}`} />}
+                  <span className={`relative size-2 rounded-full ${TONES[tone].dot}`} />
+                </span>
+              )}
+              {f.label}
+              {f.count !== undefined && (
+                <span className={`rounded-md px-1.5 text-[11px] font-semibold leading-5 ${on ? 'bg-ink/[0.07] text-ink' : 'text-muted'}`} style={NUM}>{f.count}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
+    </div>
+  );
+}
+
+/** Proportional health bar. Each segment is a filter shortcut. */
+function StatusBar({ filters, value, onChange }) {
+  const segs = filters
+    .filter((f) => f.id !== 'all' && typeof f.count === 'number' && f.count > 0)
+    .map((f) => ({ f, tone: filterTone(f) || 'neutral' }));
+  const total = segs.reduce((n, s) => n + s.f.count, 0);
+  if (!segs.length) return null;
+  return (
+    <div className="flex h-1.5 w-full gap-[3px]" role="group" aria-label="Status breakdown">
+      {segs.map(({ f, tone }) => {
+        const on = value === f.id;
+        const dim = value !== 'all' && !on;
+        return (
+          <button key={f.id} type="button" onClick={() => onChange(on ? 'all' : f.id)}
+            title={`${f.label}: ${f.count} (${Math.round((f.count / total) * 100)}%)`}
+            aria-label={`${f.label}: ${f.count}. ${on ? 'Show all' : 'Filter'}`}
+            aria-pressed={on}
+            style={{ flexGrow: f.count, flexBasis: 0, minWidth: 8 }}
+            className={`rounded-full transition-[opacity,transform] duration-200 hover:scale-y-[1.8] motion-reduce:transition-none ${TONES[tone].bar} ${dim ? 'opacity-25' : 'opacity-100'} ${FOCUS}`} />
+        );
+      })}
     </div>
   );
 }
@@ -142,6 +242,8 @@ function Chip({ icon: Icon, label, onRemove, removeLabel }) {
   );
 }
 
+/* ───────────────────────────── Component ───────────────────────────── */
+
 export default function ExtractionTableBento({
   view,
   filters = [],
@@ -155,6 +257,7 @@ export default function ExtractionTableBento({
   rows,
   rowKey,
   onRowClick,
+  rowTone,
   loading = false,
   empty,
   selectable = false,
@@ -212,24 +315,38 @@ export default function ExtractionTableBento({
 
   const cols = [
     selectable ? '1.75rem' : null,
-    ...columns.map((c) => (c === primary ? 'minmax(0,1.5fr)' : 'minmax(0,1fr)')),
+    ...columns.map((c) => c.width || (c === primary ? 'minmax(0,1.6fr)' : c.status ? 'minmax(0,1.1fr)' : 'minmax(0,1fr)')),
     onRowClick ? '1.5rem' : null,
   ].filter(Boolean).join(' ');
 
   const sortKeys = view?.sorts ? Object.keys(view.sorts) : [];
   const canSort = typeof view?.setSort === 'function' && sortKeys.length > 0;
+  const total = view?.total ?? tableRows.length;
 
   let body = null;
   if (!failedEmpty) {
     const list = loading ? (
-      <div className="space-y-2 p-4 sm:p-6" aria-busy="true" aria-label="Loading records">
-        {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-16 rounded-2xl" />)}
+      <div className="space-y-1.5 p-3 sm:p-4" aria-busy="true" aria-label="Loading records">
+        {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-[60px] rounded-2xl" />)}
       </div>
     ) : emptyList ? (
-      <div className="px-6 py-4">{empty ?? <p className="py-10 text-center text-sm text-muted">No records.</p>}</div>
+      <div className="px-6 py-4">
+        {empty ?? (
+          <div className="grid place-items-center gap-2 py-14 text-center">
+            <span className="grid size-11 place-items-center rounded-2xl bg-ink/[0.05] text-muted"><Search size={18} aria-hidden="true" /></span>
+            <p className="m-0 text-sm font-semibold text-ink">{filtered ? 'No records match' : 'No records yet'}</p>
+            <p className="m-0 max-w-xs text-[13px] text-muted">{filtered ? 'Try a different search or clear the filter.' : 'Records will appear here once they are extracted.'}</p>
+            {filtered && view?.setFilter && (
+              <button type="button" onClick={() => { view.setFilter('all'); view.setSearch?.(''); }} className={`mt-1 inline-flex min-h-8 items-center gap-1 px-2 text-[13px] ${LINK}`}>
+                <FilterX size={14} aria-hidden="true" /> Clear filters
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     ) : (
       <div role="table" aria-label={title} style={{ '--cols': cols }}>
-        <div role="row" className="hidden items-center gap-x-4 border-b border-line bg-ink/[0.025] px-6 py-2.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted sm:grid sm:[grid-template-columns:var(--cols)]">
+        <div role="row" className="hidden items-center gap-x-4 border-b border-line/70 px-6 py-2.5 text-xs font-medium text-muted sm:grid sm:[grid-template-columns:var(--cols)]">
           {selectable && (
             <input type="checkbox" className={CHECKBOX} checked={allOnPage} onChange={togglePage} aria-label="Select this page"
               ref={(el) => { if (el) el.indeterminate = onPage > 0 && !allOnPage; }} />
@@ -239,25 +356,27 @@ export default function ExtractionTableBento({
         </div>
 
         {selectable && (
-          <label className="flex min-h-12 cursor-pointer items-center gap-3 border-b border-line px-5 text-sm font-medium text-ink sm:hidden">
+          <label className="flex min-h-12 cursor-pointer items-center gap-3 border-b border-line/70 px-5 text-sm font-medium text-ink sm:hidden">
             <input type="checkbox" className={CHECKBOX} checked={allOnPage} onChange={togglePage}
               ref={(el) => { if (el) el.indeterminate = onPage > 0 && !allOnPage; }} />
             <span className="flex-1">Select this page</span>
-            {onPage > 0 && <span className="font-mono text-xs text-muted" style={MONO}>{onPage}/{pageKeys.length}</span>}
+            {onPage > 0 && <span className="text-xs text-muted" style={NUM}>{onPage}/{pageKeys.length}</span>}
           </label>
         )}
 
-        <div className="divide-y divide-line/50">
+        <div className="space-y-0.5 p-2 sm:p-2.5">
           {tableRows.map((r, idx) => {
             const k = rowKey(r);
             const on = !!(selectable && selected?.has(k));
+            const tone = rowTone?.(r);
+            const edge = on ? 'bg-accent' : tone && TONES[tone] ? `${TONES[tone].bar} opacity-70 group-hover:opacity-100` : 'bg-transparent group-hover:bg-accent/50';
             return (
               <div key={k} role="row"
-                style={{ animation: `et-row-in .45s cubic-bezier(.2,.9,.25,1) ${Math.min(idx, 12) * 28}ms both` }}
-                className={`group relative grid grid-cols-2 items-center gap-x-4 gap-y-3 px-5 ${compact ? 'py-2.5' : 'py-3.5'} transition-colors duration-150 motion-reduce:transition-none sm:px-6 sm:[grid-template-columns:var(--cols)] ${on ? 'bg-accent/[0.07]' : 'hover:bg-ink/[0.03]'} ${onRowClick ? PASS_THROUGH : ''}`}>
-                <span aria-hidden="true" className={`absolute inset-y-2.5 left-0 w-[3px] rounded-r-full transition-all duration-200 ${on ? 'bg-accent' : 'bg-transparent group-hover:bg-accent/60'}`} />
+                style={{ animation: `et-row-in .28s ease-out ${Math.min(idx, 10) * 18}ms both` }}
+                className={`group relative grid grid-cols-2 items-center gap-x-4 gap-y-3 rounded-2xl px-3.5 ${compact ? 'py-2' : 'py-3'} transition-colors duration-150 motion-reduce:transition-none sm:[grid-template-columns:var(--cols)] sm:px-4 ${on ? 'bg-accent/[0.08]' : 'hover:bg-ink/[0.035]'} ${onRowClick ? PASS_THROUGH : ''}`}>
+                <span aria-hidden="true" className={`absolute inset-y-3 left-0 w-[3px] rounded-full transition-all duration-200 ${edge}`} />
                 {onRowClick && (
-                  <button type="button" onClick={() => onRowClick(r)} aria-label={`Open ${plainLabel(primary, r)}`} className={`absolute inset-0 ${FOCUS}`} />
+                  <button type="button" onClick={() => onRowClick(r)} aria-label={`Open ${plainLabel(primary, r)}`} className={`absolute inset-0 rounded-2xl ${FOCUS}`} />
                 )}
                 {selectable && (
                   <label className="pointer-events-auto absolute right-3 top-3 z-10 flex cursor-pointer p-2 sm:static sm:m-0 sm:p-0">
@@ -266,17 +385,21 @@ export default function ExtractionTableBento({
                 )}
                 {columns.map((c) => (
                   <div key={c.key} role="cell"
-                    className={`relative min-w-0 text-[13px] ${c === primary ? 'col-span-2 pr-10 font-semibold text-ink sm:col-span-1 sm:pr-0' : c.muted ? 'text-muted' : 'text-ink'} ${c.mono ? 'font-mono tabular-nums text-[12.5px]' : ''}`}>
-                    {c !== primary && <span className="mb-1 block text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted sm:hidden">{c.header}</span>}
+                    className={`relative min-w-0 overflow-hidden text-[13px] ${c === primary ? 'col-span-2 pr-10 text-ink sm:col-span-1 sm:pr-0' : c.muted ? 'text-muted' : 'text-ink'} ${c.mono ? 'font-mono text-[12.5px]' : ''}`}
+                    style={c.mono ? NUM : undefined}>
+                    {c !== primary && <span className="mb-1 block text-[11px] font-medium text-muted sm:hidden">{c.header}</span>}
                     {c === primary && !c.render ? (
                       <span className="flex min-w-0 items-center gap-3">
-                        <span aria-hidden="true" className={`grid size-8 flex-none place-items-center rounded-full text-xs font-bold ${toneOf(plainLabel(c, r))}`}>{initialOf(plainLabel(c, r))}</span>
-                        <span className="min-w-0 truncate text-sm">{cellValue(c, r)}</span>
+                        <span aria-hidden="true" className={`grid size-9 flex-none place-items-center rounded-xl text-[13px] font-bold ${toneOf(plainLabel(c, r))}`}>{initialOf(plainLabel(c, r))}</span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-semibold leading-tight">{cellValue(c, r)}</span>
+                          {c.sub && <span className="mt-0.5 block truncate text-xs text-muted">{c.sub(r)}</span>}
+                        </span>
                       </span>
                     ) : cellValue(c, r)}
                   </div>
                 ))}
-                {onRowClick && <ChevronRight size={16} aria-hidden="true" className="relative hidden justify-self-end text-muted/60 transition-all duration-200 group-hover:translate-x-0.5 group-hover:text-accent motion-reduce:transform-none sm:block" />}
+                {onRowClick && <ChevronRight size={16} aria-hidden="true" className="relative hidden justify-self-end text-muted/50 transition-all duration-200 group-hover:translate-x-0.5 group-hover:text-accent motion-reduce:transform-none sm:block" />}
               </div>
             );
           })}
@@ -288,54 +411,61 @@ export default function ExtractionTableBento({
 
   return (
     <Page className={className}>
-      <style>{`@keyframes et-row-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}@media (prefers-reduced-motion: reduce){[role=row]{animation:none!important}}`}</style>
+      <style>{`@keyframes et-row-in{from{opacity:0}to{opacity:1}}@media (prefers-reduced-motion: reduce){[role=row]{animation:none!important}}`}</style>
       {banner}
 
       <section className="rounded-[28px] border border-line bg-surface/90 shadow-sm backdrop-blur-sm">
         {view && (
-          <header className="sticky -top-px z-20 space-y-3.5 rounded-t-[28px] border-b border-line bg-surface/95 px-5 pb-4 pt-5 backdrop-blur-xl sm:px-6">
+          <header className="sticky -top-px z-20 space-y-3.5 rounded-t-[28px] border-b border-line/70 bg-surface/95 px-5 pb-4 pt-5 backdrop-blur-xl sm:px-6">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-              <h2 className="m-0 flex items-baseline gap-2.5 text-[17px] font-semibold tracking-[-0.02em] text-ink">
-                <span className="font-mono text-[30px] font-medium leading-none" style={MONO}><CountUp value={view.total ?? tableRows.length} /></span>
-                <span className="text-[13px] font-medium text-muted">{(view.total ?? tableRows.length) === 1 ? 'record' : 'records'}</span>
+              <h2 className="m-0 flex items-baseline gap-2.5 text-ink">
+                <span className="text-[32px] font-semibold leading-none tracking-[-0.03em]" style={NUM}><CountUp value={total} /></span>
+                <span className="text-sm font-medium text-muted">{total === 1 ? 'record' : 'records'}</span>
               </h2>
               <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
                 <label className="relative min-w-[12rem] flex-1 sm:w-72 sm:flex-none">
                   <span className="sr-only">Search records</span>
-                  <Search size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                  <Search size={15} aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
                   <input ref={searchRef} type="search" value={view.search || ''} onChange={(e) => view.setSearch(e.target.value)} placeholder={placeholder}
-                    className={`h-9 w-full rounded-xl border border-line bg-ink/[0.04] pl-9 pr-9 text-[13px] text-ink placeholder:text-muted focus:bg-surface ${FOCUS}`} />
+                    className={`h-10 w-full rounded-2xl border border-transparent bg-ink/[0.05] pl-10 pr-10 text-[13px] text-ink transition-colors placeholder:text-muted hover:bg-ink/[0.07] focus:border-line focus:bg-surface ${FOCUS}`} />
                   {!view.search && (
-                    <kbd aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md border border-line bg-surface px-1.5 py-px font-mono text-[10px] text-muted">/</kbd>
+                    <kbd aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded-md border border-line bg-surface px-1.5 py-px font-mono text-[10px] text-muted">/</kbd>
                   )}
                 </label>
                 {canSort && (
-                  <select aria-label="Sort records" value={view.sort} onChange={(e) => view.setSort(e.target.value)}
-                    className={`h-9 rounded-xl border border-line bg-surface px-3 text-[13px] text-ink ${FOCUS}`}>
-                    {sortKeys.map((key) => <option key={key} value={key}>{view.sorts[key].label}</option>)}
-                  </select>
+                  <SwarmSelect
+                    aria-label="Sort records"
+                    value={view.sort}
+                    onChange={(v) => view.setSort(v)}
+                    options={sortKeys.map((key) => ({ value: key, label: view.sorts[key].label }))}
+                  />
                 )}
                 {onExport && (
                   <button type="button" onClick={onExport}
-                    className={`inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-[13px] font-medium text-ink transition-colors hover:bg-ink/5 ${FOCUS}`}>
-                    <Download size={14} aria-hidden="true" /> CSV
+                    className={`inline-flex h-10 items-center gap-1.5 rounded-2xl bg-ink px-4 text-[13px] font-semibold text-surface transition-opacity hover:opacity-90 ${FOCUS}`}>
+                    <Download size={14} aria-hidden="true" /> Export CSV
                   </button>
                 )}
                 {extra}
               </div>
             </div>
 
-            {filters.length > 0 && <FilterTabs filters={filters} value={view.filter} onChange={(id) => view.setFilter(id)} />}
+            {filters.length > 0 && (
+              <div className="space-y-2.5">
+                <FilterTabs filters={filters} value={view.filter} onChange={(id) => view.setFilter(id)} />
+                <StatusBar filters={filters} value={view.filter} onChange={(id) => view.setFilter(id)} />
+              </div>
+            )}
 
             {filtered && !loading && (
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted">
                 <span role="status" className="mr-1">
-                  Showing <b className="font-mono font-semibold text-ink" style={MONO}>{view.total}</b> of <span className="font-mono" style={MONO}>{view.sourceTotal}</span>
+                  Showing <b className="font-semibold text-ink" style={NUM}>{view.total}</b> of <span style={NUM}>{view.sourceTotal}</span>
                 </span>
                 {search && <Chip icon={Search} label={`“${search}”`} onRemove={() => view.setSearch('')} removeLabel="Clear search" />}
                 {hasFilter && search && (
                   <button type="button" onClick={() => { view.setFilter('all'); view.setSearch(''); }} className={`inline-flex min-h-7 items-center gap-1 px-1 ${LINK}`}>
-                    <FilterX size={13} /> Clear all
+                    <FilterX size={13} aria-hidden="true" /> Clear all
                   </button>
                 )}
                 {hasFilter && !search && <span>in <b className="font-semibold text-ink">{filterLabel}</b></span>}
@@ -349,7 +479,7 @@ export default function ExtractionTableBento({
         {body}
 
         {view && !loading && !emptyList && (
-          <footer className="overflow-hidden rounded-b-[28px] border-t border-line"><Pagination view={view} /></footer>
+          <footer className="overflow-hidden rounded-b-[28px] border-t border-line/70"><Pagination view={view} /></footer>
         )}
       </section>
 

@@ -120,10 +120,11 @@ export default function CustomPipelinePanel({ pipeline, tab = 'dashboard', setTa
         onExport={() => downloadCsv(`${pipeline.slug}_extractions.csv`, ['zoho_record_id', 'display_id', 'title', 'status', 'updated_at'], view.all)}
         filters={[
           { id: 'all', label: 'All', count: stats.total },
-          { id: 'completed', label: 'Completed', count: stats.completed },
-          { id: 'in_progress', label: 'In progress', count: stats.in_progress },
-          { id: 'error', label: 'Failed', count: stats.error },
+          { id: 'completed', label: 'Completed', count: stats.completed, tone: 'success' },
+          { id: 'in_progress', label: 'In progress', count: stats.in_progress, tone: 'running' },
+          { id: 'error', label: 'Failed', count: stats.error, tone: 'danger' },
         ]}
+        rowTone={(r) => FILTERS.error(r) ? 'danger' : FILTERS.in_progress(r) ? 'running' : r.status === 'completed' ? 'success' : undefined}
         error={error}
         rowKey={(r) => r.zoho_record_id}
         loading={loading && !data}
@@ -132,7 +133,7 @@ export default function CustomPipelinePanel({ pipeline, tab = 'dashboard', setTa
         columns={[
           { key: 'title', header: 'Record', primary: true },
           { key: 'display_id', header: 'ID', mono: true, render: (r) => r.display_id || r.zoho_record_id },
-          { key: 'status', header: 'Status', render: (r) => <StatusPill quiet status={r.status} /> },
+          { key: 'status', header: 'Status', status: true },
           { key: 'updated_at', header: 'Updated', muted: true, render: (r) => fmtDate(r.updated_at) },
         ]}
       />

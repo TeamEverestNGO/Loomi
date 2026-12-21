@@ -424,10 +424,11 @@ export default function HomeVisitPanel({ tab = 'dashboard', setTab, notify }) {
           onExport={() => downloadCsv('home_visit_extractions.csv', CSV_COLS, view.all)}
           filters={[
             { id: 'all', label: 'All', count: stats.total },
-            { id: 'synced', label: 'Synced', count: stats.synced },
-            { id: 'in_progress', label: 'In progress', count: stats.in_progress },
-            { id: 'error', label: 'Failed', count: stats.error },
+            { id: 'synced', label: 'Synced', count: stats.synced, tone: 'success' },
+            { id: 'in_progress', label: 'In progress', count: stats.in_progress, tone: 'running' },
+            { id: 'error', label: 'Failed', count: stats.error, tone: 'danger' },
           ]}
+          rowTone={(r) => FILTERS.error(r) ? 'danger' : FILTERS.in_progress(r) ? 'running' : FILTERS.synced(r) ? 'success' : undefined}
           error={error}
           rowKey={(r) => r.applicant_id}
           loading={loading}
@@ -449,9 +450,9 @@ export default function HomeVisitPanel({ tab = 'dashboard', setTab, notify }) {
             { key: 'date_of_visit', header: 'Visit date', mono: true, muted: true },
             { key: 'recommend_student', header: 'Recommend', render: (r) => <YesNoPill quiet value={r.recommend_student} /> },
             { key: 'zoho_record_id', header: 'Zoho target', mono: true, muted: true, render: (r) => r.zoho_record_id ? (
-              <a href={r.zoho_urls?.target_report} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-accent hover:underline">{r.zoho_record_id} <ExternalLink size={11} /></a>
+              <a href={r.zoho_urls?.target_report} target="_blank" rel="noreferrer" title={r.zoho_record_id} onClick={(e) => e.stopPropagation()} className="inline-flex max-w-full items-center gap-1 overflow-hidden text-accent hover:underline"><span className="truncate">{r.zoho_record_id}</span><ExternalLink size={11} className="shrink-0" /></a>
             ) : '—' },
-            { key: 'status', header: 'Status', render: (r) => <StatusPill quiet status={r.status} /> },
+            { key: 'status', header: 'Status', status: true },
             { key: 'updated_at', header: 'Updated', muted: true, render: (r) => ago(r.updated_at, Date.now()) },
           ]}
         />

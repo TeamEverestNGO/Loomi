@@ -76,7 +76,7 @@ export default function App() {
   const fairTestOpen = path === '/fair-test';
   const isKnownRoute = path === '/' || path === '/login' || !!chatMatch || dotsOpen || isDatabaseRoute || homeVisitsOpen || apiKeysOpen || skillsOpen || mcpOpen || fairTestOpen;
   const isNotFound = !isKnownRoute;
-  const isModalRoute = skillsOpen || mcpOpen || fairTestOpen;
+  const isModalRoute = mcpOpen || fairTestOpen;
   const isOverlayRoute = isModalRoute || isDatabaseRoute || homeVisitsOpen || apiKeysOpen;
   const isAdmin = currentUser?.role === 'admin';
   const adminDbOpen = isDatabaseRoute && isAdmin;
@@ -637,6 +637,15 @@ export default function App() {
               notify={notify}
               user={currentUser}
             />
+          ) : skillsOpen ? (
+            <SkillsModal
+              open
+              asPage
+              onClose={closeOverlay}
+              textModels={q.textModels}
+              onChanged={q.refreshSkills}
+              notify={notify}
+            />
           ) : dotsOpen ? (
             <DotsWorkspace
               user={currentUser}
@@ -742,13 +751,6 @@ export default function App() {
         onLoadDemoBenchmark={handleLoadDemoBenchmark}
       />
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      <SkillsModal
-        open={skillsOpen}
-        onClose={closeOverlay}
-        textModels={q.textModels}
-        onChanged={q.refreshSkills}
-        notify={notify}
-      />
       <McpConnectorsModal
         open={mcpOpen}
         onClose={closeOverlay}

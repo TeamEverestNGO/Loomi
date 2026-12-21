@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
+  CircleDashed,
   Clock,
   Code2,
   Copy,
@@ -11,12 +13,15 @@ import {
   GraduationCap,
   HeartHandshake,
   Home,
+  Landmark,
   Loader2,
   Save,
+  ThumbsUp,
   Upload,
   UserCheck,
   Users,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import { Button } from '../ui/kit';
 import { useExtractionData, useListView } from './useExtractionData';
@@ -27,26 +32,32 @@ import {
   DetailHeader,
   EmptyState,
   ErrorBanner,
-  HeroSummary,
-  KpiCard,
-  KpiGrid,
   LinkAll,
   OutputBlock,
   Page,
   RecordList,
   RecordRow,
-  StatusBreakdown,
   StatusPill,
   downloadCsv,
   fmtDate,
 } from './ExtractionKit';
-import ExtractionTable from './ExtractionTable';
+import ExtractionTable, { StatusBadge } from './ExtractionTable';
 import ZohoBentoDashboard from './ZohoBentoDashboard';
 
 const DEFAULT_FOLDER_URL =
   'https://workdrive.teameverest.ngo/folder/8vaxica96ba92fb484f57bf1dbece04424bf6';
 
+const STATUS_RANK = { extracting: 0, queued: 1, failed: 2, done: 3 };
 const SORTS = {
+  queue_first: {
+    label: 'Queue & active first',
+    fn: (a, b) => {
+      const ra = STATUS_RANK[a.status] ?? 2;
+      const rb = STATUS_RANK[b.status] ?? 2;
+      if (ra !== rb) return ra - rb;
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+    },
+  },
   newest: {
     label: 'Recently updated',
     fn: (a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')),
@@ -57,10 +68,31 @@ const SORTS = {
   },
 };
 
+const ZOHO_KEYS = ['student_interview', 'parent_interview', 'family_background', 'volunteer_feedback', 'final_interview'];
+const ZOHO_REPORTS = [
+  ['student_interview', 'Student interview', 'OCR_View_Student_Interview_Report'],
+  ['parent_interview', 'Parent interview', 'OCR_View_All_Parent_Interview_Report'],
+  ['family_background', 'Family background', 'OCR_View_All_Family_Background_Report'],
+  ['volunteer_feedback', 'Volunteer ratings', 'OCR_View_All_Volunteer_Ratings_Report'],
+  ['final_interview', 'Final interview', 'OCR_View_All_Final_Interview_Report'],
+];
+const zohoSyncedCount = (r) => {
+  const m = r.zoho_sync_status || {};
+  return ZOHO_KEYS.filter((k) => m[k]?.status === 'done' && m[k]?.recordId).length;
+};
+const hasZohoIssue = (r) => r.status === 'done' && zohoSyncedCount(r) < 5;
+const zohoStepState = (r, k) => {
+  const st = r.zoho_sync_status?.[k];
+  if (st?.status === 'done' && st?.recordId) return 'ok';
+  if (st?.status === 'error') return 'error';
+  return 'idle';
+};
+
 const FILTERS = {
   done: (r) => r.status === 'done',
   in_progress: (r) => ['queued', 'extracting'].includes(r.status),
-  failed: (r) => r.status === 'failed',
+  failed: (r) => r.status === 'failed' || hasZohoIssue(r),
+  zoho_issues: hasZohoIssue,
 };
 
 const filled = (v) => v !== null && v !== undefined && String(v).trim() !== '';
@@ -68,6 +100,16 @@ const join = (...parts) => parts.filter(filled).join(' · ');
 const pillStatus = (s) => (s === 'done' ? 'completed' : s);
 const isYes = (v) => /^(yes|y|true)$/i.test(String(v || '').trim());
 const isNo = (v) => /^(no|n|false)$/i.test(String(v || '').trim());
+
+const NUM = { fontVariantNumeric: 'tabular-nums' };
+const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
+
+const EXTRACTION_MAP = {
+  done: { tone: 'success', label: 'Extracted' },
+  queued: { tone: 'warning', label: 'Queued' },
+  extracting: { tone: 'running', label: 'Extracting' },
+  failed: { tone: 'danger', label: 'Failed' },
+};
 
 /* ───────────── small building blocks ───────────── */
 
@@ -85,10 +127,10 @@ function CopyableValue({ value, label, notify }) {
       type="button"
       onClick={copy}
       title="Click to copy"
-      className="group/copy -mx-1 inline-flex max-w-full items-start gap-1.5 rounded-md px-1 text-left transition hover:bg-accent/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      className={`group/copy -mx-1 inline-flex max-w-full items-start gap-1.5 rounded-md px-1 text-left transition hover:bg-accent/10 ${FOCUS}`}
     >
       <span className="break-words">{String(value)}</span>
-      <Copy size={11} className="mt-0.5 flex-none text-accent opacity-0 transition group-hover/copy:opacity-100 group-focus-visible/copy:opacity-100" />
+      <Copy size={11} className="mt-0.5 flex-none text-accent opacity-0 transition group-hover/copy:opacity-100 group-focus-visible/copy:opacity-100" aria-hidden="true" />
     </button>
   );
 }
@@ -99,17 +141,25 @@ function FieldGrid({ items, hideEmpty, notify }) {
     return <p className="text-xs italic text-muted">Nothing was answered in this part.</p>;
   }
   return (
-    <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <dl className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
       {visible.map(([label, val]) => (
         <div
           key={label}
-          className={`rounded-xl border px-3.5 py-2.5 transition ${
-            filled(val) ? 'border-line/60 bg-canvas/50 hover:border-accent/40' : 'border-dashed border-line/60 bg-transparent'
+          className={`rounded-2xl px-3.5 py-3 transition ${
+            filled(val)
+              ? 'bg-ink/[0.035] hover:bg-ink/[0.06]'
+              : 'border border-dashed border-line/70 bg-transparent'
           }`}
         >
-          <dt className="text-[10.5px] font-bold uppercase tracking-wider text-muted">{label}</dt>
-          <dd className="mt-1 break-words text-xs font-medium text-ink">
-            {filled(val) ? <CopyableValue value={val} label={label} notify={notify} /> : <span className="text-muted">Not answered</span>}
+          <dt className="text-xs font-medium text-muted">{label}</dt>
+          <dd className="mt-1 break-words text-[13px] font-semibold leading-snug text-ink">
+            {filled(val) ? (
+              <CopyableValue value={val} label={label} notify={notify} />
+            ) : (
+              <span className="inline-flex items-center gap-1.5 font-medium text-muted/80">
+                <CircleDashed size={12} aria-hidden="true" /> Not answered
+              </span>
+            )}
           </dd>
         </div>
       ))}
@@ -118,28 +168,33 @@ function FieldGrid({ items, hideEmpty, notify }) {
 }
 
 function SubHeading({ children }) {
-  return <p className="mb-1 mt-5 text-[11px] font-extrabold uppercase tracking-wider text-muted">{children}</p>;
+  return (
+    <div className="mb-1 mt-6 flex items-center gap-3">
+      <p className="m-0 text-[13px] font-semibold text-ink">{children}</p>
+      <span className="h-px flex-1 bg-line/70" aria-hidden="true" />
+    </div>
+  );
 }
 
 function MiniTable({ headers, rows }) {
   if (!rows || rows.length === 0) {
-    return <p className="mt-2 rounded-xl border border-dashed border-line/70 px-3 py-3 text-center text-xs italic text-muted">No rows recorded.</p>;
+    return <p className="mt-2 rounded-2xl border border-dashed border-line/70 px-3 py-3 text-center text-xs italic text-muted">No rows recorded.</p>;
   }
   return (
-    <div className="mt-2 overflow-x-auto rounded-xl border border-line/70">
+    <div className="mt-2 overflow-x-auto rounded-2xl border border-line/70">
       <table className="w-full border-collapse text-left text-xs">
-        <thead className="bg-sunk/60 text-[10.5px] font-bold uppercase tracking-wider text-muted">
+        <thead className="bg-ink/[0.04] text-xs font-medium text-muted">
           <tr>
             {headers.map((h) => (
-              <th key={h} className="whitespace-nowrap border-b border-line/70 px-3 py-2">{h}</th>
+              <th key={h} scope="col" className="whitespace-nowrap border-b border-line/70 px-3 py-2.5 font-medium">{h}</th>
             ))}
           </tr>
         </thead>
         <tbody className="divide-y divide-line/50 bg-surface">
           {rows.map((row, idx) => (
-            <tr key={idx} className="even:bg-canvas/40 hover:bg-sunk/40">
+            <tr key={idx} className="hover:bg-ink/[0.03]">
               {row.map((cell, ci) => (
-                <td key={ci} className="px-3 py-2 text-ink">
+                <td key={ci} className="px-3 py-2.5 text-ink">
                   {filled(cell) ? String(cell) : <span className="text-muted">—</span>}
                 </td>
               ))}
@@ -151,30 +206,38 @@ function MiniTable({ headers, rows }) {
   );
 }
 
+/** "7/12" completeness chip. Colour + icon + number, so it reads without colour. */
+function CompletePill({ answered, total }) {
+  if (!total) return null;
+  const pct = Math.round((answered / total) * 100);
+  const full = pct === 100;
+  const Icon = full ? CheckCircle2 : pct >= 50 ? Clock : AlertTriangle;
+  const cls = full ? 'bg-ok/12 text-ok ring-ok/25' : pct >= 50 ? 'bg-marker/12 text-marker ring-marker/25' : 'bg-danger/12 text-danger ring-danger/25';
+  return (
+    <span
+      className={`inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-semibold ring-1 ring-inset ${cls}`}
+      style={NUM}
+      title={`${answered} of ${total} fields answered`}
+    >
+      <Icon size={12} aria-hidden="true" /> {answered}/{total}
+    </span>
+  );
+}
+
 function SectionCard({ id, icon: Icon, title, subtitle, badge, answered, total, children }) {
-  const pct = total ? Math.round((answered / total) * 100) : null;
   return (
     <div id={id} className="scroll-mt-20">
       <Card
         title={
-          <span className="inline-flex flex-wrap items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-2.5">
             {Icon && (
-              <span className="grid h-7 w-7 place-items-center rounded-lg bg-accent/12 text-accent">
-                <Icon size={14} />
+              <span className="grid h-8 w-8 place-items-center rounded-xl bg-accent/12 text-accent">
+                <Icon size={15} aria-hidden="true" />
               </span>
             )}
             <span>{title}</span>
             {badge && <Chip tone="accent">{badge}</Chip>}
-            {pct !== null && (
-              <span
-                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
-                  pct === 100 ? 'bg-ok/12 text-ok' : pct >= 50 ? 'bg-marker/12 text-marker' : 'bg-danger/12 text-danger'
-                }`}
-                title={`${answered} of ${total} fields answered`}
-              >
-                {answered}/{total}
-              </span>
-            )}
+            <CompletePill answered={answered} total={total} />
           </span>
         }
         subtitle={subtitle}
@@ -185,23 +248,35 @@ function SectionCard({ id, icon: Icon, title, subtitle, badge, answered, total, 
   );
 }
 
+/** Background extraction progress: done / failed / still running, as one segmented bar. */
 function LiveProgressBanner({ kpis }) {
   if (!kpis.in_progress) return null;
-  const pct = kpis.total ? Math.round(((kpis.succeeded + kpis.failed) / kpis.total) * 100) : 0;
+  const total = kpis.total || 1;
+  const pct = Math.round(((kpis.succeeded + kpis.failed) / total) * 100);
+  const w = (n) => `${(n / total) * 100}%`;
   return (
-    <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent/30 bg-accent/10 px-4 py-3 text-xs shadow-sm">
-      <div className="flex items-center gap-2.5">
-        <Loader2 size={15} className="animate-spin text-accent" />
-        <span className="font-bold text-ink">
-          Reading PDFs in the background: {kpis.succeeded} done · {kpis.in_progress} remaining
-          {kpis.failed ? ` · ${kpis.failed} failed` : ''}
-        </span>
-      </div>
-      <div className="flex items-center gap-2.5">
-        <div className="h-2 w-36 overflow-hidden rounded-full bg-surface" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-          <div className="h-full rounded-full bg-accent transition-all duration-500" style={{ width: `${pct}%` }} />
+    <div role="status" aria-live="polite" className="overflow-hidden rounded-[24px] border border-line bg-surface/95 shadow-sm backdrop-blur-sm">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 pt-4">
+        <div className="flex items-center gap-3">
+          <span className="grid size-9 place-items-center rounded-xl bg-accent/12 text-accent">
+            <Loader2 size={17} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="m-0 text-sm font-semibold text-ink">Reading PDFs in the background</p>
+            <p className="m-0 text-xs text-muted" style={NUM}>
+              {kpis.succeeded} extracted · {kpis.in_progress} remaining{kpis.failed ? ` · ${kpis.failed} failed` : ''}
+            </p>
+          </div>
         </div>
-        <span className="font-mono font-bold text-accent">{pct}%</span>
+        <span className="text-2xl font-semibold tracking-tight text-ink" style={NUM}>{pct}%</span>
+      </div>
+      <div
+        className="mx-5 mb-4 mt-3.5 flex h-2 gap-[3px] overflow-hidden rounded-full"
+        role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Extraction progress"
+      >
+        <div className="rounded-full bg-ok transition-all duration-500" style={{ width: w(kpis.succeeded) }} />
+        <div className="rounded-full bg-danger transition-all duration-500" style={{ width: w(kpis.failed) }} />
+        <div className="flex-1 rounded-full bg-ink/[0.08]" />
       </div>
     </div>
   );
@@ -218,14 +293,17 @@ function DropZone({ onFile, busy, children }) {
         setOver(false);
         if (e.dataTransfer.files?.length) onFile(e.dataTransfer.files);
       }}
-      className={`relative rounded-2xl transition ${over ? 'ring-2 ring-accent ring-offset-2 ring-offset-canvas' : ''}`}
+      className="relative rounded-[28px]"
     >
       {children}
       {(over || busy) && (
-        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-surface/85 text-xs font-bold text-accent backdrop-blur-sm">
-          <span className="inline-flex items-center gap-2">
-            {busy ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
-            {busy ? 'Creating PDF & extracting…' : 'Drop PDF or page images to extract'}
+        <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-[28px] border-2 border-dashed border-accent bg-surface/90 backdrop-blur-sm">
+          <span className="inline-flex flex-col items-center gap-2 text-center">
+            <span className="grid size-12 place-items-center rounded-2xl bg-accent/12 text-accent">
+              {busy ? <Loader2 size={22} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Upload size={22} aria-hidden="true" />}
+            </span>
+            <span className="text-sm font-semibold text-ink">{busy ? 'Creating PDF & extracting…' : 'Drop to extract'}</span>
+            <span className="text-xs text-muted">{busy ? 'This can take a minute' : 'One PDF, or page images (JPG / PNG)'}</span>
           </span>
         </div>
       )}
@@ -237,9 +315,80 @@ function ListSkeleton() {
   return (
     <div className="space-y-2" aria-hidden="true">
       {Array.from({ length: 5 }, (_, i) => (
-        <div key={i} className="h-12 animate-pulse rounded-xl bg-sunk/60" />
+        <div key={i} className="h-14 animate-pulse rounded-2xl bg-ink/[0.05] motion-reduce:animate-none" />
       ))}
     </div>
+  );
+}
+
+/** Five tiny bars, one per Zoho report. Used in table rows. */
+function ZohoMeter({ record }) {
+  if (record.status !== 'done') return <span className="text-xs text-muted">—</span>;
+  const cnt = zohoSyncedCount(record);
+  const m = record.zoho_sync_status || {};
+  const errs = ZOHO_KEYS.filter((k) => m[k]?.status === 'error').map((k) => `${m[k]?.label || k}: ${m[k]?.error}`);
+  const tone = cnt === 5 ? 'text-ok' : errs.length ? 'text-danger' : 'text-marker';
+  return (
+    <span className="inline-flex items-center gap-2" title={errs.join('\n') || `${cnt}/5 Zoho reports synced`}>
+      <span className="flex gap-[3px]" aria-hidden="true">
+        {ZOHO_KEYS.map((k) => {
+          const s = zohoStepState(record, k);
+          return <span key={k} className={`h-4 w-1.5 rounded-full ${s === 'ok' ? 'bg-ok' : s === 'error' ? 'bg-danger' : 'bg-ink/15'}`} />;
+        })}
+      </span>
+      <span className={`text-xs font-semibold ${tone}`} style={NUM}>{cnt}/5</span>
+    </span>
+  );
+}
+
+/** Detail view: the five Zoho Creator reports as a tracked checklist. */
+function ZohoSyncPanel({ record }) {
+  const cnt = zohoSyncedCount(record);
+  const errCount = ZOHO_KEYS.filter((k) => zohoStepState(record, k) === 'error').length;
+  const done = cnt === 5;
+  return (
+    <section aria-label="Zoho Creator sync" className="rounded-3xl border border-line/75 bg-surface/85 p-4 shadow-sm sm:p-5">
+      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span className="grid size-8 place-items-center rounded-xl bg-accent/12 text-accent"><FolderSync size={15} aria-hidden="true" /></span>
+          <h3 className="m-0 text-sm font-semibold text-ink">Zoho Creator sync</h3>
+        </div>
+        <StatusBadge
+          size="sm"
+          tone={done ? 'success' : errCount ? 'danger' : 'warning'}
+          label={done ? 'All 5 synced' : errCount ? `${errCount} failed · ${cnt}/5 synced` : `${cnt}/5 synced`}
+        />
+      </div>
+      <ul className="m-0 grid list-none gap-2 p-0 sm:grid-cols-2 lg:grid-cols-5">
+        {ZOHO_REPORTS.map(([k, lbl, rpt]) => {
+          const st = record.zoho_sync_status?.[k];
+          const s = zohoStepState(record, k);
+          const Icon = s === 'ok' ? CheckCircle2 : s === 'error' ? XCircle : Clock;
+          const tone =
+            s === 'ok' ? 'border-ok/30 bg-ok/[0.08] text-ok' : s === 'error' ? 'border-danger/30 bg-danger/[0.08] text-danger' : 'border-line/70 bg-ink/[0.03] text-muted';
+          const text = s === 'ok' ? `Record #${String(st.recordId).slice(-6)}` : s === 'error' ? 'Sync failed' : 'Not synced yet';
+          return (
+            <li key={k}>
+              <a
+                href={`https://creatorapp.zoho.com/teameverest/iatc-selection-one-app#Report:${rpt}${st?.recordId ? `?ID=${encodeURIComponent(st.recordId)}` : ''}`}
+                target="_blank"
+                rel="noreferrer"
+                title={s === 'error' ? st?.error : s === 'ok' ? `Open Zoho record ${st.recordId || ''}` : 'Not synced yet'}
+                className={`group flex h-full flex-col gap-1 rounded-2xl border px-3 py-2.5 transition hover:shadow-sm ${tone} ${FOCUS}`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <Icon size={15} aria-hidden="true" />
+                  <ArrowUpRight size={13} className="opacity-0 transition group-hover:opacity-70 group-focus-visible:opacity-70" aria-hidden="true" />
+                </span>
+                <span className="text-[13px] font-semibold text-ink">{lbl}</span>
+                <span className="text-xs" style={NUM}>{text}</span>
+                {s === 'error' && st?.error && <span className="line-clamp-2 text-[11px] leading-snug text-danger/90">{st.error}</span>}
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -564,21 +713,27 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
     const count = (id) => sections[id].filter(([, v]) => filled(v)).length;
     const totalAnswered = Object.keys(sections).reduce((n, id) => n + count(id), 0);
     const totalFields = Object.keys(sections).reduce((n, id) => n + sections[id].length, 0);
+    const overallPct = totalFields ? Math.round((totalAnswered / totalFields) * 100) : 0;
 
     const recommend = vf.recommend_student || fin.will_recommend;
     const loans = (fbc.loan_details || []).length;
-    const glance = [
-      ['Family type', fb.family_type || '—', ''],
-      ['College', join(inc.college_name_and_city) || r.college_name || '—', ''],
-      ['Fees / year', inc.college_fees_per_year || '—', ''],
-      ['Loans', loans || (isYes(fbc.has_loans) ? 'Yes' : '0'), loans || isYes(fbc.has_loans) ? 'text-marker' : ''],
-      ['Recommended', recommend || '—', isYes(recommend) ? 'text-ok' : isNo(recommend) ? 'text-danger' : ''],
-    ];
+    const hasLoans = loans > 0 || isYes(fbc.has_loans);
 
     const jump = (id) => {
       setActiveSection(id);
       document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
+
+    const glanceCard = (Icon, label, content, key) => (
+      <div key={key} className="min-w-0 rounded-3xl border border-line/75 bg-surface/85 p-4 shadow-sm">
+        <div className="flex items-center gap-2 text-xs font-medium text-muted">
+          <span className="grid size-6 place-items-center rounded-lg bg-ink/[0.06]"><Icon size={13} aria-hidden="true" /></span>
+          {label}
+        </div>
+        <div className="mt-2.5 min-w-0 text-sm font-semibold text-ink">{content}</div>
+      </div>
+    );
+    const truncated = (v) => <p className="m-0 truncate" title={String(v)}>{v}</p>;
 
     return (
       <Page>
@@ -597,25 +752,13 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
           }
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              {(() => {
-                const syncMap = r.zoho_sync_status || {};
-                const allSynced =
-                  ['family_background', 'parent_interview', 'student_interview', 'volunteer_feedback', 'final_interview'].every(
-                    (k) => syncMap[k]?.status === 'done' && syncMap[k]?.recordId,
-                  );
-                if (allSynced) {
-                  return (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-ok/30 bg-ok/10 px-2.5 py-1 text-[11px] font-semibold text-ok">
-                      <CheckCircle2 size={12} /> Synced to Zoho
-                    </span>
-                  );
-                }
-                return (
-                  <Button size="sm" icon={FolderSync} loading={pushingZoho} onClick={() => handlePushZoho(r.id)}>
-                    Push to Zoho
-                  </Button>
-                );
-              })()}
+              {zohoSyncedCount(r) === 5 ? (
+                <StatusBadge tone="success" label="Synced to Zoho" />
+              ) : (
+                <Button size="sm" icon={FolderSync} loading={pushingZoho} onClick={() => handlePushZoho(r.id)}>
+                  {zohoSyncedCount(r) > 0 ? 'Retry Zoho sync' : 'Push to Zoho'}
+                </Button>
+              )}
               <Button variant="outline" size="sm" icon={Code2} onClick={() => setShowRawJson((v) => !v)}>
                 {showRawJson ? 'Structured view' : 'Raw JSON'}
               </Button>
@@ -626,45 +769,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
               )}
             </div>
           }
-          footer={
-            <div className="space-y-2">
-              {r.error_message && <ErrorBanner>{r.error_message}</ErrorBanner>}
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="mr-1 font-semibold text-muted">Zoho Creator:</span>
-                {[
-                  ['student_interview', 'Student Interview', 'OCR_View_Student_Interview_Report'],
-                  ['parent_interview', 'Parent Interview', 'OCR_View_All_Parent_Interview_Report'],
-                  ['family_background', 'Family Background', 'OCR_View_All_Family_Background_Report'],
-                  ['volunteer_feedback', 'Volunteer Ratings', 'OCR_View_All_Volunteer_Ratings_Report'],
-                  ['final_interview', 'Final Interview', 'OCR_View_All_Final_Interview_Report'],
-                ].map(([k, lbl, rpt]) => {
-                  const st = r.zoho_sync_status?.[k];
-                  const ok = st?.status === 'done';
-                  const err = st?.status === 'error';
-                  return (
-                    <a
-                      key={k}
-                      href={`https://creatorapp.zoho.com/teameverest/iatc-selection-one-app#Report:${rpt}${st?.recordId ? `?ID=${encodeURIComponent(st.recordId)}` : ''}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      title={err ? st.error : ok ? `Open Zoho record ${st.recordId || ''}` : 'Not synced yet'}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition hover:opacity-80 ${
-                        ok
-                          ? 'border-ok/35 bg-ok/10 text-ok'
-                          : err
-                            ? 'border-danger/35 bg-danger/10 text-danger'
-                            : 'border-line bg-sunk/60 text-muted'
-                      }`}
-                    >
-                      <span className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-ok' : err ? 'bg-danger' : 'bg-muted/50'}`} />
-                      {lbl}
-                      {ok && st?.recordId && <span className="font-mono text-[10px] opacity-80">#{st.recordId.slice(-6)}</span>}
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          }
+          footer={r.error_message ? <ErrorBanner>{r.error_message}</ErrorBanner> : null}
         />
 
         {showRawJson ? (
@@ -678,30 +783,36 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
             notify={notify}
           />
         ) : (
-          <div className="grid gap-5 lg:grid-cols-[190px_minmax(0,1fr)]">
+          <div className="grid gap-5 lg:grid-cols-[210px_minmax(0,1fr)]">
             <nav aria-label="Interview pages" className="hidden self-start lg:sticky lg:top-4 lg:block">
-              <ul className="space-y-0.5 rounded-2xl border border-line/75 bg-surface/85 p-2 shadow-sm">
+              <ul className="m-0 list-none space-y-0.5 rounded-3xl border border-line/75 bg-surface/85 p-2 shadow-sm">
                 {SECTION_NAV.map(([id, label, Icon]) => {
                   const a = count(id);
                   const t = sections[id].length;
+                  const on = activeSection === id;
+                  const complete = a === t;
                   return (
                     <li key={id}>
                       <button
+                        type="button"
                         onClick={() => jump(id)}
-                        aria-current={activeSection === id ? 'true' : undefined}
-                        className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition ${
-                          activeSection === id ? 'bg-accent/12 text-accent' : 'text-muted hover:bg-sunk/60 hover:text-ink'
-                        }`}
+                        aria-current={on ? 'true' : undefined}
+                        className={`relative w-full rounded-2xl px-3 py-2.5 text-left transition ${FOCUS} ${on ? 'bg-accent/12' : 'hover:bg-ink/[0.04]'}`}
                       >
-                        <Icon size={14} className="flex-none" />
-                        <span className="min-w-0 flex-1 truncate">{label}</span>
-                        <span className={`font-mono text-[10px] ${a === t ? 'text-ok' : 'text-muted'}`}>{a}/{t}</span>
+                        <span className={`flex items-center gap-2 text-[13px] font-semibold ${on ? 'text-accent' : 'text-ink'}`}>
+                          <Icon size={14} className="flex-none" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate">{label}</span>
+                          {complete ? <CheckCircle2 size={13} className="flex-none text-ok" aria-label="Complete" /> : <span className="text-[11px] font-medium text-muted" style={NUM}>{a}/{t}</span>}
+                        </span>
+                        <span className="mt-2 block h-1 overflow-hidden rounded-full bg-ink/[0.08]" aria-hidden="true">
+                          <span className={`block h-full rounded-full transition-all duration-500 ${complete ? 'bg-ok' : 'bg-accent'}`} style={{ width: `${t ? (a / t) * 100 : 0}%` }} />
+                        </span>
                       </button>
                     </li>
                   );
                 })}
               </ul>
-              <p className="mt-3 px-2 text-[10.5px] leading-relaxed text-muted">
+              <p className="mt-3 px-2 text-[11px] leading-relaxed text-muted">
                 <kbd className="rounded border border-line px-1 font-mono">←</kbd>{' '}
                 <kbd className="rounded border border-line px-1 font-mono">→</kbd> switch student ·{' '}
                 <kbd className="rounded border border-line px-1 font-mono">Esc</kbd> close
@@ -714,8 +825,9 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
                 {SECTION_NAV.map(([id, label]) => (
                   <button
                     key={id}
+                    type="button"
                     onClick={() => jump(id)}
-                    className={`flex-none rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+                    className={`flex-none rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${FOCUS} ${
                       activeSection === id ? 'border-accent bg-accent/12 text-accent' : 'border-line bg-surface text-muted'
                     }`}
                   >
@@ -726,21 +838,60 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
 
               {/* at a glance */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                {glance.map(([label, value, tone]) => (
-                  <div key={label} className="min-w-0 rounded-2xl border border-line/75 bg-surface/85 px-4 py-3 shadow-sm">
-                    <p className="text-[11px] font-medium text-muted">{label}</p>
-                    <p className={`mt-1 truncate text-sm font-bold ${tone || 'text-ink'}`} title={String(value)}>{value}</p>
-                  </div>
-                ))}
+                {glanceCard(Users, 'Family type', truncated(fb.family_type || '—'), 'family')}
+                {glanceCard(GraduationCap, 'College', truncated(join(inc.college_name_and_city) || r.college_name || '—'), 'college')}
+                {glanceCard(Wallet, 'Fees / year', truncated(inc.college_fees_per_year || '—'), 'fees')}
+                {glanceCard(
+                  Landmark,
+                  'Loans',
+                  hasLoans
+                    ? <StatusBadge size="sm" tone="warning" label={loans ? `${loans} ${loans === 1 ? 'loan' : 'loans'}` : 'Yes'} />
+                    : <StatusBadge size="sm" tone="success" label="None" />,
+                  'loans',
+                )}
+                {glanceCard(
+                  ThumbsUp,
+                  'Recommended',
+                  isYes(recommend)
+                    ? <StatusBadge size="sm" tone="success" label="Yes" />
+                    : isNo(recommend)
+                      ? <StatusBadge size="sm" tone="danger" label="No" />
+                      : <StatusBadge size="sm" tone="neutral" label={recommend || 'No verdict'} />,
+                  'recommend',
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-line/70 bg-surface/70 px-4 py-2.5 text-xs">
-                <span className="font-semibold text-ink">Extraction completeness</span>
-                <div className="h-1.5 min-w-[120px] flex-1 overflow-hidden rounded-full bg-sunk">
-                  <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${totalFields ? (totalAnswered / totalFields) * 100 : 0}%` }} />
+              {/* completeness map: one segment per page, click to jump */}
+              <section aria-label="Extraction completeness" className="rounded-3xl border border-line/75 bg-surface/85 p-4 shadow-sm sm:p-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="m-0 text-sm font-semibold text-ink">Extraction completeness</h3>
+                  <p className="m-0 text-xs text-muted" style={NUM}>
+                    <span className="text-xl font-semibold tracking-tight text-ink">{overallPct}%</span> · {totalAnswered} of {totalFields} fields
+                  </p>
                 </div>
-                <span className="font-mono font-bold text-muted">{totalAnswered}/{totalFields} fields</span>
-              </div>
+                <div className="mt-3 flex gap-1.5">
+                  {SECTION_NAV.map(([id, label]) => {
+                    const a = count(id);
+                    const t = sections[id].length;
+                    const full = a === t;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => jump(id)}
+                        title={`${label}: ${a}/${t}`}
+                        aria-label={`${label}: ${a} of ${t} fields. Jump to section`}
+                        style={{ flexGrow: t, flexBasis: 0 }}
+                        className={`group relative h-2.5 overflow-hidden rounded-full bg-ink/[0.08] transition-transform hover:scale-y-150 ${FOCUS}`}
+                      >
+                        <span className={`absolute inset-y-0 left-0 rounded-full transition-all duration-500 ${full ? 'bg-ok' : 'bg-accent'}`} style={{ width: `${t ? (a / t) * 100 : 0}%` }} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <ZohoSyncPanel record={r} />
 
               <SectionCard id="p1" icon={GraduationCap} title="Page 1 · Student interview" badge={r.file_name} answered={count('p1')} total={sections.p1.length}>
                 <FieldGrid items={sections.p1} hideEmpty={hideEmpty} notify={notify} />
@@ -757,12 +908,12 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
                     />
                   </>
                 )}
-                <SubHeading>2A · Family details (same house)</SubHeading>
+                <SubHeading>Family details (same house)</SubHeading>
                 <MiniTable
                   headers={['Member', 'Name', 'Age', 'Education', 'Occupation', 'Monthly income']}
                   rows={(fb.family_members_in_house || []).map((x) => [x.family_member, x.name, x.age, x.education, x.occupation, x.monthly_income])}
                 />
-                <SubHeading>2B · Sibling data</SubHeading>
+                <SubHeading>Sibling data</SubHeading>
                 <MiniTable
                   headers={['Member', 'Name', 'Age', 'Education', 'School / college', 'Fees', 'Occupation', 'Income']}
                   rows={(fb.sibling_data || []).map((x) => [x.family_member, x.name, x.age, x.education, x.school_or_college, x.fees, x.occupation, x.monthly_income])}
@@ -802,17 +953,31 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
 
   /* ───────── Extractions table ───────── */
   if (tab === 'extractions') {
+    // The primary cell falls back to the file name, so give the table a ready-made label.
+    const tableRows = view.rows.map((r) => ({ ...r, _name: r.student_name || r.file_name || '—' }));
+    const rowTone = (r) =>
+      r.status === 'failed' || hasZohoIssue(r)
+        ? 'danger'
+        : ['queued', 'extracting'].includes(r.status)
+          ? 'running'
+          : r.status === 'done'
+            ? 'success'
+            : undefined;
+
     return (
       <ExtractionTable
         banner={<LiveProgressBanner kpis={kpis} />}
         view={view}
+        rows={tableRows}
         placeholder="Search student, applicant ID, token, college…"
         filters={[
           { id: 'all', label: 'All', count: records.length },
-          { id: 'done', label: 'Extracted', count: kpis.succeeded },
-          { id: 'in_progress', label: 'In progress', count: kpis.in_progress },
-          { id: 'failed', label: 'Failed', count: kpis.failed },
+          { id: 'done', label: 'Extracted', count: kpis.succeeded, tone: 'success' },
+          { id: 'in_progress', label: 'In progress', count: kpis.in_progress, tone: 'running' },
+          { id: 'zoho_issues', label: 'Zoho < 5/5', count: records.filter(hasZohoIssue).length, tone: 'warning' },
+          { id: 'failed', label: 'Failed', count: records.filter(FILTERS.failed).length, tone: 'danger' },
         ]}
+        rowTone={rowTone}
         onExport={() =>
           downloadCsv(
             'college-model-extractions.csv',
@@ -841,7 +1006,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
         onRowClick={(r) => open(r.id)}
         empty={
           records.length ? (
-            <p className="px-4 py-10 text-center text-xs text-muted">
+            <p className="px-4 py-10 text-center text-sm text-muted">
               Nothing matches your search or filter. Clear the filter to see all {records.length} extractions.
             </p>
           ) : (
@@ -854,29 +1019,52 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
           )
         }
         columns={[
-              { key: 'student_name', header: 'Student', primary: true, render: (r) => r.student_name || r.file_name || '—' },
-              { key: 'applicant_id', header: 'Applicant ID', mono: true, render: (r) => r.applicant_id || '—' },
-              { key: 'token_number', header: 'Token', mono: true, render: (r) => r.token_number || '—' },
-              { key: 'interviewer_name', header: 'Interviewer', muted: true, render: (r) => r.interviewer_name || '—' },
-              {
-                key: 'college_name',
-                header: 'College / course',
-                muted: true,
-                render: (r) => join(r.college_name, r.course_name) || '—',
-              },
-              {
-                key: 'recommend_student',
-                header: 'Recommend',
-                render: (r) => (
-                  <span className={isYes(r.recommend_student) ? 'font-semibold text-ok' : isNo(r.recommend_student) ? 'font-semibold text-danger' : 'text-muted'}>
-                    {r.recommend_student || '—'}
-                  </span>
-                ),
-              },
-              { key: 'status', header: 'Status', render: (r) => <StatusPill quiet status={pillStatus(r.status)} /> },
-              { key: 'updated_at', header: 'Updated', muted: true, render: (r) => fmtDate(r.updated_at) },
-            ]}
-          />
+          {
+            key: '_name',
+            header: 'Student',
+            primary: true,
+            width: 'minmax(0,1.7fr)',
+            sub: (r) => r.applicant_id || r.file_name,
+          },
+          {
+            key: 'college_name',
+            header: 'College / course',
+            muted: true,
+            width: 'minmax(0,1.4fr)',
+            render: (r) => {
+              const s = join(r.college_name, r.course_name) || '—';
+              return <span className="block truncate" title={s}>{s}</span>;
+            },
+          },
+          {
+            key: 'interviewer_name',
+            header: 'Interviewer',
+            muted: true,
+            render: (r) => {
+              const s = r.interviewer_name || '—';
+              return <span className="block truncate" title={s}>{s}</span>;
+            },
+          },
+          {
+            key: 'recommend_student',
+            header: 'Recommend',
+            render: (r) =>
+              isYes(r.recommend_student) ? <StatusBadge size="sm" tone="success" label="Yes" />
+                : isNo(r.recommend_student) ? <StatusBadge size="sm" tone="danger" label="No" />
+                  : <StatusBadge size="sm" tone="neutral" label={r.recommend_student || 'No verdict'} />,
+          },
+          {
+            key: 'status',
+            header: 'Extraction',
+            render: (r) => {
+              const m = EXTRACTION_MAP[r.status];
+              return <StatusBadge size="sm" value={r.status} tone={m?.tone} label={m?.label} />;
+            },
+          },
+          { key: 'zoho_sync_status', header: 'Zoho sync', render: (r) => <ZohoMeter record={r} /> },
+          { key: 'updated_at', header: 'Updated', muted: true, render: (r) => <span className="whitespace-nowrap">{fmtDate(r.updated_at)}</span> },
+        ]}
+      />
     );
   }
 
@@ -899,23 +1087,26 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <label className="sr-only" htmlFor="folder-url">WorkDrive folder URL</label>
-            <input
-              id="folder-url"
-              type="url"
-              value={folderUrl}
-              onChange={(e) => setFolderUrl(e.target.value)}
-              placeholder="https://workdrive.teameverest.ngo/folder/..."
-              className="flex-1 rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20"
-            />
+            <div className="relative flex-1">
+              <FolderSync size={15} aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
+              <input
+                id="folder-url"
+                type="url"
+                value={folderUrl}
+                onChange={(e) => setFolderUrl(e.target.value)}
+                placeholder="https://workdrive.teameverest.ngo/folder/..."
+                className="h-10 w-full rounded-2xl border border-transparent bg-ink/[0.05] pl-10 pr-3 text-[13px] text-ink outline-none transition placeholder:text-muted hover:bg-ink/[0.07] focus:border-accent focus:bg-surface focus:ring-2 focus:ring-accent/20"
+              />
+            </div>
             <Button
               variant={folderDirty ? 'primary' : 'outline'}
               size="sm"
-              icon={Save}
+              icon={folderDirty ? Save : CheckCircle2}
               loading={savingFolder}
               disabled={!folderDirty && !savingFolder}
               onClick={handleSaveFolder}
             >
-              {folderDirty ? 'Save' : 'Saved'}
+              {folderDirty ? 'Save link' : 'Saved'}
             </Button>
             {actionControls}
           </div>
@@ -990,7 +1181,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
         {loading && !data ? (
           <ListSkeleton />
         ) : records.length === 0 ? (
-          <p className="py-6 text-center text-xs text-muted">No interview PDFs yet. Sync the folder above or upload one.</p>
+          <p className="py-8 text-center text-sm text-muted">No interview PDFs yet. Sync the folder above or upload one.</p>
         ) : (
           <RecordList>
             {records.slice(0, 5).map((r) => (

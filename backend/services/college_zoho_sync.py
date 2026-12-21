@@ -57,7 +57,17 @@ def _split_name(full_name: Any) -> dict[str, str]:
 def _to_num_str(val: Any, default: str = "0") -> str:
     s = str(val or "").replace(",", "").strip()
     m = re.search(r"-?\d+(?:\.\d+)?", s)
-    return m.group(0) if m else default
+    if not m:
+        return default
+    num = float(m.group(0))
+    low = s.lower()
+    if "crore" in low and num < 1_000:
+        num *= 10_000_000
+    elif ("lakh" in low or "lac" in low) and num < 1_000:
+        num *= 100_000
+    elif re.search(r"\d\s*k\b", low) and num < 10_000:
+        num *= 1_000
+    return str(int(round(num)))
 
 
 def _yes_no(val: Any, default: str = "No") -> str:
@@ -118,6 +128,41 @@ def _match_sibling_member(val: Any) -> str:
     return "Elder Brother"
 
 
+def _match_family_detail_member(val: Any, *, allow_others: bool = True) -> Optional[str]:
+    low = str(val or "").strip().lower()
+    if "father" in low and "grand" not in low:
+        return "Father"
+    if "mother" in low and "grand" not in low:
+        return "Mother"
+    if "grandfather" in low or "grand father" in low:
+        return "Grandfather"
+    if "grandmother" in low or "grand mother" in low:
+        return "Grandmother"
+    if not allow_others:
+        return None
+    if "uncle" in low:
+        return "Uncle"
+    if "aunt" in low:
+        return "Aunt"
+    if "guardian" in low:
+        return "Guardian"
+    return "Others"
+
+
+def _real_death_rows(rows: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    empty = {"", "-", "—", "na", "n/a", "nil", "none"}
+    for row in (rows or []):
+        if not isinstance(row, dict):
+            continue
+        yr = str(row.get("year_of_death_separation") or "").strip().lower()
+        rs = str(row.get("reason") or "").strip().lower()
+        if yr in empty and rs in empty:
+            continue
+        out.append(row)
+    return out
+
+
 def _map_assets(assets: Any) -> list[str]:
     if not isinstance(assets, list) or not assets:
         return ["None of the Above"]
@@ -130,10 +175,15 @@ def _map_assets(assets: Any) -> list[str]:
 
 
 def normalize_applicant_id(raw: Any) -> str:
-    """Ensure short numeric Applicant IDs like '15704' become 'TEMP-2026-15704'."""
-    s = str(raw or "").strip()
+    """Ensure short numeric Applicant IDs like '15704' become 'TEMP-2026-15704' and strip spaces around hyphens."""
+    s = re.sub(r"\s*-\s*", "-", str(raw or "").strip()).upper()
     if not s:
         return ""
+    m_dup = re.match(r"^TEMP-2026-2026(\d+)$", s, re.I)
+    if m_dup:
+        return f"TEMP-2026-{m_dup.group(1)}"
+    if re.match(r"^\d{4}-\d{4,}$", s):
+        return f"TEMP-{s}"
     if s.isdigit() and len(s) < 15:
         return f"TEMP-2026-{s}"
     return s
@@ -174,12 +224,15 @@ def _map_student_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
     fb = d.get("family_background") or {}
     vf = d.get("volunteer_feedback") or {}
     sname = _split_name(d.get("student_name"))
-    deaths = fb.get("death_or_separation_details") or []
+    deaths = _real_death_rows(fb.get("death_or_separation_details"))
+    inc = d.get("income_details") or {}
 
     payload: dict[str, Any] = {
         "Applicant_ID": lookup_id,
         "Token_Number": _str_or(d.get("token_number"), None),
         "Student_Name": sname,
+        "College_Name": _str_or(d.get("college_name") or inc.get("college_name_and_city"), None),
+        "Course_Name": _str_or(d.get("course_name") or inc.get("course_name"), None),
         "Interviewer_Name": _split_name(d.get("interviewer_name")),
         "What_are_your_career_goals": _str_or(si.get("career_goals")),
         "What_are_your_strengths": _str_or(si.get("strengths")),
@@ -242,12 +295,11 @@ def _map_student_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
             {
                 "Applicant_ID": lookup_id,
                 "Student_Name": sname,
-                "Family_Member": _str_or(row.get("family_member")),
-                "Year_of_Death_Separation": _str_or(row.get("year_of_death_separation")),
+                "Family_Member": _match_family_detail_member(row.get("family_member")),
+                "Year_of_Death_Separation": _to_num_str(row.get("year_of_death_separation"), "0"),
                 "Reason_for_Death_Separation": _str_or(row.get("reason")),
             }
             for row in deaths
-            if isinstance(row, dict)
         ]
     return payload
 
@@ -276,9 +328,18 @@ def _map_parent_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
         "Who_joined_the_Interview": attendee,
         "If_Others_Please_Mention_Here": attendee_others,
         "Apart_from_your_job_is_there_any_source_of_income_to_you": _yes_no(inc.get("has_other_income"), "No"),
-        "If_yes_How_much_is_the_income": _to_num_str(inc.get("other_income_amount"), "0"),
+        "If_yes_How_much_is_the_income": (
+            _to_num_str(inc.get("other_income_amount"), "0")
+            if _yes_no(inc.get("has_other_income"), "No") == "Yes"
+            else "0"
+        ),
         "Do_you_own_any_other_assets_or_properties": _yes_no(inc.get("own_other_assets_or_properties"), "No"),
-        "If_yes_Mention_the_assets_or_property": _str_or(inc.get("other_assets_details"), None),
+        "If_yes_Mention_the_assets_or_property": (
+            _str_or(
+                inc.get("other_assets_details"),
+                "Property / Assets" if _yes_no(inc.get("own_other_assets_or_properties"), "No") == "Yes" else None,
+            )
+        ),
         "How_much_debt_you_have": _to_num_str(inc.get("debt_amount"), "0"),
         "Debt_Amount_in_Words": _str_or(inc.get("debt_amount_in_words"), "Zero"),
         "Plus_2_School_Fees": plus2,
@@ -295,7 +356,9 @@ def _map_parent_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
             inc.get("how_pay_college_fees"), "Savings"
         ),
         "Is_there_any_health_issues_student_has": _yes_no(inc.get("has_health_issues"), "No"),
-        "If_yes_Mention_the_health_issues_the_student_has": _str_or(inc.get("health_issues_details"), None),
+        "If_yes_Mention_the_health_issues_the_student_has": (
+            _str_or(inc.get("health_issues_details"), "Yes" if _yes_no(inc.get("has_health_issues"), "No") == "Yes" else None)
+        ),
         "First_Impression_of_the_Family": _match_choice(
             vf.get("first_impression_family"),
             ["Financially Poor family", "Middle Class family", "Rich Family", "Not Sure"],
@@ -303,21 +366,29 @@ def _map_parent_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
         ),
         "Financial_Need_Comments": _str_or(fin.get("financial_need_comments")),
     }
-    fam_rows = fb.get("family_members_in_house") or []
+    raw_fam = [r for r in (fb.get("family_members_in_house") or []) if isinstance(r, dict)]
+    fam_rows = [
+        r for r in raw_fam
+        if _match_family_detail_member(r.get("family_member"), allow_others=False)
+    ]
+    if not fam_rows and raw_fam:
+        fam_rows = raw_fam[:2]
     if fam_rows:
         payload["Family_Details"] = [
             {
                 "Applicant_ID": lookup_id,
                 "Student_Name": sname,
-                "Family_Member": _str_or(r.get("family_member")),
+                "Family_Member": (
+                    _match_family_detail_member(r.get("family_member"), allow_others=False)
+                    or ("Father" if i == 0 else "Mother")
+                ),
                 "Name": _str_or(r.get("name")),
                 "Age": _to_num_str(r.get("age"), "0"),
                 "Education": _match_education(r.get("education")),
                 "Occupation": _str_or(r.get("occupation")),
                 "Monthly_Income": _to_num_str(r.get("monthly_income"), "0"),
             }
-            for r in fam_rows
-            if isinstance(r, dict)
+            for i, r in enumerate(fam_rows)
         ]
     sib_rows = fb.get("sibling_data") or []
     if sib_rows:
@@ -350,7 +421,7 @@ def _map_family_background(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
         "Student_Name": sname,
         "Total_number_of_family_members_living_in_the_house": _to_num_str(fbc.get("total_family_members_living"), "1"),
         "House": _match_choice(
-            fbc.get("house"), ["Own", "Rented", "Lease", "With Relatives", "College Hostel", "Others"], "Rented"
+            fbc.get("house"), ["Own", "Rented", "Lease", "With Relatives", "Others"], "Others"
         ),
         "If_rented_what_is_the_rent_amount": _to_num_str(fbc.get("rent_or_lease_amount"), "0"),
         "Type_of_House": _match_choice(
@@ -375,23 +446,27 @@ def _map_family_background(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
         ),
         "Do_you_have_any_loans": _yes_no(fbc.get("has_loans"), "No"),
         "Do_you_have_a_2_Wheeler": _yes_no(fbc.get("has_2_wheeler"), "No"),
-        "Number_of_Two_wheelers": _to_num_str(fbc.get("num_two_wheelers"), "0"),
-        "Wheeler_Name_Make_List_all": _str_or(fbc.get("two_wheeler_names"), None),
+        "Number_of_Two_wheelers": (
+            "1" if (_yes_no(fbc.get("has_2_wheeler"), "No") == "Yes" and _to_num_str(fbc.get("num_two_wheelers"), "0") == "0")
+            else _to_num_str(fbc.get("num_two_wheelers"), "0")
+        ),
+        "Wheeler_Name_Make_List_all": (
+            _str_or(fbc.get("two_wheeler_names"), "2 Wheeler" if _yes_no(fbc.get("has_2_wheeler"), "No") == "Yes" else None)
+        ),
         "Number_of_Bed_Rooms_in_House_Excluding_Hall": "0",
         "Type_of_Bedroom": "Separate Bedroom",
     }
-    deaths = fb.get("death_or_separation_details") or []
+    deaths = _real_death_rows(fb.get("death_or_separation_details"))
     if deaths:
         payload["Family_Background"] = [
             {
                 "Applicant_ID": lookup_id,
                 "Student_Name": sname,
-                "Family_Member": _str_or(r.get("family_member")),
-                "Year_of_Death_Separation": _str_or(r.get("year_of_death_separation")),
+                "Family_Member": _match_family_detail_member(r.get("family_member")),
+                "Year_of_Death_Separation": _to_num_str(r.get("year_of_death_separation"), "0"),
                 "Reason_for_Death_Separation": _str_or(r.get("reason")),
             }
             for r in deaths
-            if isinstance(r, dict)
         ]
     loans = fbc.get("loan_details") or []
     if loans:
