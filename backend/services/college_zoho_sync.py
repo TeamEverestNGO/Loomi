@@ -253,10 +253,14 @@ def _map_student_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
         "If_the_training_program_happens_10_Kms_from_your_home_will_you_attend_it_on_a_Sunday": _match_choice(
             si.get("attend_training_15km_sunday"), ["Yes", "No", "Maybe", "Not Sure"], "Yes"
         ),
-        "Family_Type": _match_choice(
-            fb.get("family_type"),
-            ["Having both parents", "Single parented", "Parentless", "Parent got divorse or living seperately"],
-            "Having both parents",
+        "Family_Type": (
+            "Single parented"
+            if any(k in str(fb.get("family_type") or "").lower() for k in ("divor", "separat", "seperat", "single"))
+            else _match_choice(
+                fb.get("family_type"),
+                ["Having both parents", "Single parented", "Parentless"],
+                "Having both parents",
+            )
         ),
         "First_Impression_of_the_Student": _match_choice(
             vf.get("first_impression_student"),
@@ -301,6 +305,16 @@ def _map_student_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
             }
             for row in deaths
         ]
+    elif payload["Family_Type"] != "Having both parents":
+        payload["Family_Background"] = [
+            {
+                "Applicant_ID": lookup_id,
+                "Student_Name": sname,
+                "Family_Member": "Father",
+                "Year_of_Death_Separation": "0",
+                "Reason_for_Death_Separation": "—",
+            }
+        ]
     return payload
 
 
@@ -320,10 +334,14 @@ def _map_parent_interview(d: dict[str, Any], lookup_id: str) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "Applicant_ID": lookup_id,
         "Student_Name": sname,
-        "Family_Type": _match_choice(
-            fb.get("family_type"),
-            ["Having both parents", "Single parented", "Parentless", "Parent got divorse or living seperately"],
-            "Having both parents",
+        "Family_Type": (
+            "Single parented"
+            if any(k in str(fb.get("family_type") or "").lower() for k in ("divor", "separat", "seperat", "single"))
+            else _match_choice(
+                fb.get("family_type"),
+                ["Having both parents", "Single parented", "Parentless"],
+                "Having both parents",
+            )
         ),
         "Who_joined_the_Interview": attendee,
         "If_Others_Please_Mention_Here": attendee_others,

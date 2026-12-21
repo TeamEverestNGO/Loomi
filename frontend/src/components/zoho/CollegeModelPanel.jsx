@@ -589,14 +589,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
     e.target.value = '';
   };
 
-  const actionControls = (
-    <div className="flex flex-wrap items-center gap-2">
-      <input type="file" ref={fileRef} multiple accept=".pdf,application/pdf,image/*" className="hidden" onChange={handleUpload} />
-      <Button variant="outline" size="sm" icon={Upload} loading={uploading} onClick={() => fileRef.current?.click()}>
-        Upload PDF / Images
-      </Button>
-    </div>
-  );
+  const actionControls = null;
 
   const open = (id) => {
     setSelectedId(id);
