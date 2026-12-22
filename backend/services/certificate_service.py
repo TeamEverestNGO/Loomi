@@ -545,6 +545,15 @@ def assign_roles(els: list[El], name_hint: str = "", name_locator_id: str = "") 
         )
         if match:
             roles["name"] = match
+    if "name" not in roles and roles.get("greeting") and roles.get("body"):
+        used = {el.locator_id for el in roles.values()}
+        g_top, b_top = roles["greeting"].top, roles["body"].top
+        between = [
+            e for e in els
+            if e.kind == "text" and e.locator_id not in used and g_top < e.top < b_top
+        ]
+        if between:
+            roles["name"] = min(between, key=lambda e: abs(e.top - (g_top + b_top) / 2.0))
     return roles
 
 
