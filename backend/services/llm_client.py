@@ -513,6 +513,8 @@ def _describe_mcp_action(
             }
         if t == "search-folders":
             return {"primary": "Checking Canva folders", "secondary": (q[:48] if q else conn_name), "kind": "search"}
+        if t == "move-item-to-folder":
+            return {"primary": "Moving certificate to folder", "secondary": str(args.get("to_folder_id") or "")[:48] or conn_name, "kind": "edit"}
         if t == "read-design":
             own = bool(did and did in session_design_ids)
             return {
@@ -1011,6 +1013,8 @@ _CANVA_CERT_TOOLS = {
     "get-create-design-async-job",
     "upload-asset-from-url",
     "search-folders",
+    "list-folder-items",
+    "move-item-to-folder",
     "get-logged-in-account-details",
 }
 

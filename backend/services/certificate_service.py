@@ -159,6 +159,7 @@ class CertSpec:
     variant: int = 0             # background page the user picked (1-based), 0 = automatic
     output_format: str = ""      # png | pdf
     target_design_id: str = ""   # existing Canva design ID to append a page into (instead of copy-design)
+    target_folder_id: str = ""   # Canva folder ID to move newly created designs into
     look_id: str = ""            # "design:page" chosen for this certificate; fixed once chosen
     reads_name_box: bool = False  # the caller places the recipient name from the returned "Name box"
 
@@ -367,6 +368,10 @@ def apply_event_title(spec: CertSpec) -> None:
 HANDS_ON_RE = re.compile(r"\b(making|make|create|creating|build|building|assemble|assembling|cards?|calendars?|craft|kits?)\b", re.I)
 
 
+def _allows_blank_name(spec: CertSpec) -> bool:
+    return bool(spec.target_design_id or (spec.target_folder_id and spec.reads_name_box))
+
+
 def normalise(spec: CertSpec) -> CertSpec:
     apply_event_title(spec)
     spec.cert_type = (spec.cert_type or "").lower().strip()
@@ -377,7 +382,8 @@ def normalise(spec: CertSpec) -> CertSpec:
     elif spec.mode in ("online", "remote"):
         spec.mode = "virtual"
     spec.names = [title_case_name(n) for n in spec.names]
-    if spec.target_design_id and not spec.names:
+    if _allows_blank_name(spec) and [n for n in spec.names if n.strip().lower() not in ("", "${name}")] == []:
+        # "${Name}" means TE-Certificate adds the name later: leave it blank, also in the design title
         spec.names = [" "]
     work = re.sub(r"[‘’'\"“”]", "", spec.work_name or "").strip()
     work = re.sub(r"\s*-\s*Test Record\b", "", work, flags=re.I).strip()
@@ -416,7 +422,7 @@ def missing_fields(spec: CertSpec) -> list[str]:
     miss = []
     if spec.cert_type not in ("volunteer", "student"):
         miss.append("certificate type (volunteer thank-you or student completion)")
-    if not spec.names and not spec.target_design_id:
+    if not spec.names and not _allows_blank_name(spec):
         miss.append("recipient name(s), spelled exactly")
     if not spec.work_name:
         miss.append("program / event / activity name (or the Tech event title)")
@@ -827,7 +833,7 @@ def plan_text_ops(roles: dict[str, El], spec: CertSpec, name: str, title: str, b
     name_el = roles.get("name")
     if not name_el:
         raise CanvaError("Could not find the recipient-name text box in the template. Set 'name_hint' in certificate_templates.json.")
-    effective_name = " " if (spec.target_design_id and name.strip() in ("", "${Name}", "${name}")) else name
+    effective_name = " " if (_allows_blank_name(spec) and name.strip() in ("", "${Name}", "${name}")) else name
     if name_el.text != effective_name and (effective_name != " " or name_el.text.strip() != ""):
         ops.append({"type": "replace_text", "locator_id": name_el.locator_id, "text": effective_name})
     if effective_name.strip():
@@ -1058,6 +1064,7 @@ CERT_WORD_RE = re.compile(r"Certificate\s+Word\s*:\s*(program|event|activity)\b"
 NAME_BOX_RE = re.compile(r"Name\s+Box\s+Supported\s*:\s*yes\b", re.I)
 AUDIENCE_RE = re.compile(r"Certificate\s+Audience\W{1,6}(volunteer|student)\b", re.I)
 TARGET_DESIGN_RE = re.compile(r"Target\s+Canva\s+Design\s+ID\s*:\s*(D[a-zA-Z0-9_-]{10})", re.I)
+TARGET_FOLDER_RE = re.compile(r"Target\s+Canva\s+Folder\s+ID\s*:\s*(F[a-zA-Z0-9_-]{8,})", re.I)
 
 
 def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -> tuple[str, dict, int, int]:
@@ -1090,7 +1097,7 @@ def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -
     mw = CERT_WORD_RE.search(message)
     if mw:
         data["word"] = mw.group(1).lower()
-    if NAME_BOX_RE.search(message) or TARGET_DESIGN_RE.search(message):
+    if NAME_BOX_RE.search(message) or TARGET_DESIGN_RE.search(message) or TARGET_FOLDER_RE.search(message):
         # Automated request: the type and the word come only from what TE-Certificate sent, never from a model guess,
         # so two batches of one event always get the same wording.
         if not EVENT_TYPE_RE.search(message):
@@ -1109,6 +1116,11 @@ def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -
     if mt:
         data["target_design_id"] = mt.group(1)
         if not data.get("names"):
+            data["names"] = [" "]
+    mf = TARGET_FOLDER_RE.search(message)
+    if mf:
+        data["target_folder_id"] = mf.group(1)
+        if NAME_BOX_RE.search(message) and not data.get("names"):
             data["names"] = [" "]
     intent = str(data.pop("intent", "") or "new")
     if job and job.get("status") == "preview":
@@ -1315,7 +1327,7 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
                  name: str, page: int, pid: Optional[str]) -> dict:
     """Check the edited page, fix a body that grew too tall, render the preview and list anything still wrong."""
     w, h = float(entry.get("width") or 1200), float(entry.get("height") or 816)
-    shown = " " if spec.target_design_id and name.strip() in ("", "${Name}", "${name}") else name
+    shown = " " if _allows_blank_name(spec) and name.strip() in ("", "${Name}", "${name}") else name
 
     def read() -> list[El]:
         return collect_elements(_read_txn(sess, design_id, txn, ["design_content"], page_index=page))[0]
@@ -1345,11 +1357,12 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
     return {"preview_url": preview, "problems": problems + seen, "qa_notes": notes + ([note] if note else [])}
 
 
-def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reuse_page: int = 0) -> dict:
+def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reuse_page: int = 0,
+                  reuse_design: str = "", reuse_url: str = "") -> dict:
     tpl_key, entry = pick_template(spec)
     from_pool = not spec.target_design_id or _uses_type_template(spec)
     sources: list[tuple[str, int]] = []
-    if from_pool and not reuse_page:
+    if from_pool and not reuse_page and not reuse_design:
         sources = reserve_look(spec, entry)
     if spec.target_design_id:
         design_id = spec.target_design_id
@@ -1363,6 +1376,8 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
             if from_pool:
                 _remember_look(spec, used)
         edit_url = f"https://www.canva.com/design/{design_id}/edit"
+    elif reuse_design:  # the draft expired but its copy is still in Canva; do not make a second one
+        design_id, edit_url, target_page = reuse_design, reuse_url, 1
     else:
         fast = _try_autofill(sess, entry, spec, name, pid)
         if fast:
@@ -1435,6 +1450,23 @@ def _commit(sess: Any, txn: str, pid: Optional[str]) -> None:
     call(sess, "edit-design", {"transaction_id": txn, "finalize": "commit", "user_intent": "Save the approved certificate"})
 
 
+def _move_to_folder(sess: Any, design_id: str, folder_id: str, pid: Optional[str]) -> Optional[str]:
+    """Move a newly created Canva design into the requested folder. Returns a warning note on failure."""
+    if not folder_id or not design_id:
+        return None
+    _progress(pid, "Moving certificate to folder", folder_id, "edit")
+    try:
+        call(sess, "move-item-to-folder", {
+            "item_id": design_id,
+            "to_folder_id": folder_id,
+            "user_intent": f"Move certificate {design_id} into folder {folder_id}",
+        })
+        return None
+    except Exception as err:
+        print(f"[cert] move-item-to-folder failed for {design_id} -> {folder_id}: {err}", flush=True)
+        return f"The certificate was saved, but moving it to folder {folder_id} failed ({str(err)[:120]})."
+
+
 PNG_EXPORT_SIZE = (3600, 2448)  # 3x the 1200x816 page, so printed text and the logo stay sharp
 
 
@@ -1488,6 +1520,8 @@ def _make_for_name(connector: dict, source_id: str, source_name: str, spec: Cert
                *name_fit_ops(roles["name"], roles.get("body"), name, base_font)]
         _edit(sess, txn, ops, None)
         _commit(sess, txn, None)
+        if not spec.target_design_id and spec.target_folder_id:
+            _move_to_folder(sess, new_id, spec.target_folder_id, None)
         urls = _export(sess, new_id, spec.output_format, None)
         return {"name": name, "design_id": new_id, "design_url": edit_url or _edit_url(data), "downloads": urls}
 
@@ -1655,12 +1689,18 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
                     notes.append("The draft session had expired, so I rebuilt the same certificate and saved it.")
                     fresh = build_preview(
                         sess, spec, first, progress_id,
-                        reuse_page=int(job.get("page") or 0) if job.get("target_design_id") else 0)
+                        reuse_page=int(job.get("page") or 0) if job.get("target_design_id") else 0,
+                        reuse_design="" if job.get("target_design_id") or job.get("autofill") else job.get("design_id") or "",
+                        reuse_url=job.get("design_url") or "")
                     if fresh.get("problems"):
                         raise CanvaError("the rebuilt draft failed its checks: " + "; ".join(fresh["problems"]))
                     job.update(fresh)
                     if fresh.get("transaction_id"):
                         _commit(sess, fresh["transaction_id"], progress_id)
+            if not spec.target_design_id and spec.target_folder_id:
+                move_note = _move_to_folder(sess, job["design_id"], spec.target_folder_id, progress_id)
+                if move_note:
+                    notes.append(move_note)
             export_pages = [int(job["page"])] if job.get("target_design_id") and job.get("page") else None
             downloads = _export(
                 sess,
@@ -1700,7 +1740,7 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
     if failed:
         lines.append("\nNot made (reply with the names to retry): " + "; ".join(failed))
     if job.get("name_box") and (job.get("target_design_id") or spec.reads_name_box):
-        lines.append(f"\nName box: {json.dumps({**job['name_box'], 'blank': bool(job.get('target_design_id'))})}")
+        lines.append(f"\nName box: {json.dumps({**job['name_box'], 'blank': not first.strip()})}")
     for n in notes:
         lines.append(f"\nNote: {n}")
     srcs = [_source(connector, "Certificate saved", design_title(spec, r["name"]),
