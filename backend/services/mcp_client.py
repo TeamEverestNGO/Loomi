@@ -8,12 +8,13 @@ import threading
 from typing import Any, Callable, Coroutine, Iterator, Optional
 
 import anyio
+import anyio.to_thread
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamablehttp_client
 
 import db
-from backend.services.mcp_oauth import build_oauth_provider
+from backend.services.mcp_oauth import build_oauth_provider, ensure_fresh_token
 from backend.services.zoho_files import enrich_with_attachments
 
 _MAX_TOOL_RESULT_CHARS = 14000
@@ -72,7 +73,7 @@ def _run_coro(coro_factory: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
         raise RuntimeError(msg) from exc
 
 
-async def _open_and_run(
+async def _open_and_run_once(
     url: str,
     transport: str,
     headers: Optional[dict[str, str]],
@@ -114,6 +115,34 @@ async def _open_and_run(
         except Exception:
             return await _try_sse()
     return await _try_streamable()
+
+
+async def _open_and_run(
+    url: str,
+    transport: str,
+    headers: Optional[dict[str, str]],
+    fn: Callable[[ClientSession], Coroutine[Any, Any, Any]],
+    auth: Any = None,
+) -> Any:
+    """Connect and run `fn`. If the server rejects the saved login while connecting, renew it once and retry."""
+    started = False
+
+    async def _tracked(session: ClientSession) -> Any:
+        nonlocal started
+        started = True
+        return await fn(session)
+
+    try:
+        return await _open_and_run_once(url, transport, headers, _tracked, auth=auth)
+    except Exception as exc:
+        connector_id = getattr(auth, "loomi_connector_id", None)
+        if started or not connector_id or "OAuth session" not in unwrap_exception(exc):
+            raise  # never repeat work that had already begun
+        rejected = getattr(auth, "loomi_access_token", "")
+        if not rejected or not await anyio.to_thread.run_sync(ensure_fresh_token, connector_id, url, rejected):
+            raise
+        new_auth = await anyio.to_thread.run_sync(build_oauth_provider, connector_id, url)
+        return await _open_and_run_once(url, transport, headers, fn, auth=new_auth)
 
 
 def _auth_for_connector(
