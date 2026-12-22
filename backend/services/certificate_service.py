@@ -228,6 +228,8 @@ def normalise(spec: CertSpec) -> CertSpec:
     if spec.mode in ("ipe", "inperson", "offline", "on_site", "onsite"):
         spec.mode = "in_person"
     spec.names = [title_case_name(n) for n in spec.names]
+    if spec.target_design_id and not spec.names:
+        spec.names = [" "]
     work = re.sub(r"[‘’'\"“”]", "", spec.work_name or "").strip()
     work = re.sub(r"\s*-\s*Test Record\b", "", work, flags=re.I).strip()
     if re.search(r"\bactivity$", work, flags=re.I):
@@ -1021,7 +1023,7 @@ def _edit_url(data: Any) -> str:
 
 def revise_preview(sess: Any, job: dict, spec: CertSpec, pid: Optional[str]) -> dict:
     """Re-plan edits against the current draft (same transaction); fall back to a fresh copy if it expired."""
-    name = spec.names[0]
+    name = spec.names[0] if spec.names else " "
     old = CertSpec.from_dict(job.get("spec"))
     if job.get("autofill") or not job.get("transaction_id") or spec.variant != old.variant or spec.cert_type != old.cert_type:
         if job.get("transaction_id"):
@@ -1039,7 +1041,7 @@ def revise_preview(sess: Any, job: dict, spec: CertSpec, pid: Optional[str]) -> 
     text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
     theme_ops, insert = [], None
     if spec.theme != old.theme:
-        theme_ops, insert, theme_notes = plan_theme_ops(sess, spec, entry, els, roles, pages, pid, name=spec.names[0])
+        theme_ops, insert, theme_notes = plan_theme_ops(sess, spec, entry, els, roles, pages, pid, name=name)
         notes += theme_notes
     notes += apply_edits(sess, job["design_id"], job["transaction_id"], text_ops, theme_ops, insert, els, pid)
     thumb = _read_txn(sess, job["design_id"], job["transaction_id"], ["thumbnails"])
@@ -1150,7 +1152,7 @@ def _source(connector: dict, action: str, detail: str, out: dict, kind: str = "e
 
 
 def _preview_reply(spec: CertSpec, out: dict) -> str:
-    name = spec.names[0]
+    name = spec.names[0] if spec.names else " "
     more = f"\n\nAfter you approve, I'll make the other {len(spec.names) - 1} the same way: {', '.join(spec.names[1:])}." if len(spec.names) > 1 else ""
     look = spec.theme or "Team Everest standard"
     lines = [
@@ -1228,7 +1230,7 @@ def handle_message(
             else:
                 if status == "preview" and job.get("transaction_id"):
                     _cancel_txn(sess, job["transaction_id"])  # a new request replaces the old draft
-                out = build_preview(sess, spec, spec.names[0], progress_id)
+                out = build_preview(sess, spec, spec.names[0] if spec.names else " ", progress_id)
     except Exception as err:
         print(f"[cert] preview failed: {err}", flush=True)
         hint = ""
@@ -1244,7 +1246,7 @@ def handle_message(
         res.in_tok += i_t
         res.out_tok += o_t
         return res
-    title = design_title(spec, spec.names[0])
+    title = design_title(spec, spec.names[0] if spec.names else " ")
     approval = {
         "title": f"Save & export certificate{'s' if len(spec.names) > 1 else ''}",
         "summary": f"{len(spec.names)} × {spec.cert_type} · ‘{spec.work_name}’ {date_phrase(spec)}",
@@ -1263,7 +1265,7 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
     if not job or job.get("status") != "preview":
         return CertResult("There is no certificate preview waiting for approval.", status="idle")
     spec = CertSpec.from_dict(job.get("spec"))
-    first = spec.names[0]
+    first = spec.names[0] if spec.names else " "
     notes: list[str] = []
     try:
         with mcp_session(connector) as sess:
