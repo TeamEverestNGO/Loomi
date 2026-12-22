@@ -532,7 +532,11 @@ def assign_roles(els: list[El], name_hint: str = "", name_locator_id: str = "") 
     if cands:
         roles["name"] = cands[0]
     elif name_locator_id:
-        match = next((e for e in els if e.locator_id == name_locator_id), None)
+        suffix = name_locator_id.split("-")[-1]
+        match = next(
+            (e for e in els if e.locator_id == name_locator_id or (suffix and e.locator_id.endswith(f"-{suffix}"))),
+            None,
+        )
         if match:
             roles["name"] = match
     return roles
@@ -849,7 +853,7 @@ def _count_design_pages(sess: Any, design_id: str) -> int:
     return max(nums) if nums else len(items)
 
 
-def _append_template_page(sess: Any, target_id: str, template_id: str, template_page: int, pid: Optional[str]) -> int:
+def _append_template_page(sess: Any, target_id: str, pid: Optional[str], base_page: int = 1) -> int:
     before = _count_design_pages(sess, target_id)
     _progress(pid, "Adding certificate page", f"{target_id} (page {before + 1})", "edit")
     call(sess, "merge-designs", {
@@ -857,9 +861,9 @@ def _append_template_page(sess: Any, target_id: str, template_id: str, template_
         "design_id": target_id,
         "operations": [{
             "type": "insert_pages",
-            "source": {"type": "design", "design_id": template_id, "page_numbers": [template_page]},
+            "source": {"type": "design", "design_id": target_id, "page_numbers": [base_page]},
         }],
-        "user_intent": f"Append template page {template_page} from {template_id} into {target_id}",
+        "user_intent": f"Duplicate page {base_page} inside {target_id} as page {before + 1}",
     })
     return before + 1
 
@@ -994,7 +998,7 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str]) -> d
     page = choose_page(spec, entry)
     if spec.target_design_id:
         design_id = spec.target_design_id
-        target_page = _append_template_page(sess, design_id, entry["design_id"], page, pid)
+        target_page = _append_template_page(sess, design_id, pid, base_page=1)
         edit_url = f"https://www.canva.com/design/{design_id}/edit"
     else:
         fast = _try_autofill(sess, entry, spec, name, pid)
@@ -1004,7 +1008,8 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str]) -> d
         design_id, edit_url = _open_copy(sess, entry["design_id"], page, pid)
         target_page = 1
     txn, els, pages, read_data = _open_transaction(sess, design_id, pid, page_index=target_page)
-    roles = assign_roles(els, entry.get("name_hint", ""), entry.get("name_locator_id", ""))
+    name_loc = "PBg9BY0L1NTSkr49-LBxdrGk9znvRVLjf" if spec.target_design_id else entry.get("name_locator_id", "")
+    roles = assign_roles(els, entry.get("name_hint", ""), name_loc)
     text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
     theme_ops, insert, theme_notes = plan_theme_ops(sess, spec, entry, els, roles, pages, pid, name=name)
     notes += theme_notes + apply_edits(sess, design_id, txn, text_ops, theme_ops, insert, els, pid, page_index=target_page)
