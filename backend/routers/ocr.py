@@ -843,7 +843,7 @@ def remove_fee_request(zoho_record_id: str, user_and_key=Depends(require_user)):
 @router.post("/chat")
 def chat_with_extraction(req: ChatRequest, user_and_key=Depends(require_user)):
     """Chat with the selected text model (persisted to SQLite, with server-side attachment context)."""
-    user, _ = user_and_key
+    user, key = user_and_key
     question = (req.question or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is required")
@@ -892,7 +892,7 @@ def chat_with_extraction(req: ChatRequest, user_and_key=Depends(require_user)):
         title = question[:60] + ("…" if len(question) > 60 else "")
         ext_id = db.record_extraction(
             user_id=user["id"],
-            api_key_id=None,
+            api_key_id=key["id"] if key else None,
             filename=title,
             model=shown,
             method="text-chat",

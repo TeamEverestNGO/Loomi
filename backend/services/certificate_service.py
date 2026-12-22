@@ -34,6 +34,7 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
@@ -62,24 +63,66 @@ QA_MODEL = os.getenv("CERT_QA_MODEL", "").strip()  # optional Ollama vision mode
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-# Approved Team Everest designs. Override per type/word in certificate_templates.json.
-# Default = the neutral abstract design; puzzle, sewing or science art is used only for matching events.
-# "looks": approved themed designs, picked when a keyword matches the event name or the requested theme.
-# "fallback_ids": used when the connected Canva account cannot open the first design.
-VOLUNTEER_LOOKS: list[dict] = [
-    {"match": ["cloth", "bag", "sewing", "stitch", "tailor", "fabric", "textile"], "design_id": "DAHeC5g6eBk", "pages": [1]},
-    {"match": ["calendar", "craft", "card", "stationery", "bookmark", "diary"], "design_id": "DAHeVjC2FvQ", "pages": [2, 3]},
-    {"match": ["interview", "mentor", "mentoring", "career", "resume", "scholarship"], "design_id": "DAHeEMgZBXg", "pages": [1]},
-    {"match": ["popsicle", "puzzle", "puzzles", "game", "games", "toy", "toys"], "design_id": "DAHcdGza-10", "pages": [1]},
-    {"match": ["stem", "science", "solar", "lamp", "space", "trivia"], "design_id": "DAHalfdi9S0", "pages": [1]},
+# Approved Team Everest designs (all 1200x816, with website and Vision line). Nothing here is generated.
+#   match   - words in the event name or requested theme that this artwork suits
+#   general - neutral enough for any event; these take turns, least recently used first
+# To add a design: copy a line, put its Canva id and page number. To pin ONE design for a type instead, set
+# e.g. "volunteer:event": {"design_id": "D..."} in certificate_templates.json.
+_USE_LATER = "DAGeOLtP5Ck"  # "Vol Certificate - Use later"
+VOLUNTEER_POOL: list[dict] = [
+    # neutral designs
+    {"id": _USE_LATER, "page": 8, "general": True, "match": ["ai", "digital", "idea", "innovation", "coding", "bridge"]},
+    {"id": "DAHcqBhXko0", "page": 1, "general": True, "match": ["ai", "logical", "critical", "analytical", "thinking", "puzzle", "puzzles"]},
+    {"id": _USE_LATER, "page": 1, "general": True, "match": ["interview", "scholarship"]},
+    {"id": "DAHSoMPEY94", "page": 1, "general": True, "match": ["inauguration", "scholarship"]},
+    {"id": "DAHXmSDVveA", "page": 1, "general": True, "match": ["word", "reading", "language", "english", "story", "book", "books"]},
+    {"id": "DAHZeWUlHD8", "page": 1, "general": True, "match": ["helper", "appreciate", "care", "kindness", "donation"]},
+    {"id": _USE_LATER, "page": 10, "general": True, "match": ["graduation", "career", "leadership", "college"]},
+    {"id": "DAHeEMgZBXg", "page": 1, "general": True, "match": ["interview", "resume", "mentor", "mentoring"]},
+    {"id": _USE_LATER, "page": 3, "general": True, "match": ["school", "kids", "children", "word", "puzzle"]},
+    {"id": "DAHdCDZ-sp0", "page": 1, "general": True, "match": ["interview", "college", "career"]},
+    {"id": "DAHME9X6no0", "page": 1, "general": True, "match": []},
+    {"id": "DAHZwv0qCN0", "page": 1, "general": True, "match": ["analytical", "thinking", "leadership"]},
+    # themed designs, used only for matching events
+    {"id": "DAHalfdi9S0", "page": 1, "match": ["stem", "science", "solar", "lamp", "space", "trivia"]},
+    {"id": "DAHeC5g6eBk", "page": 1, "match": ["cloth", "sewing", "stitch", "tailor", "fabric", "textile"]},
+    {"id": "DAHdy4mbmAw", "page": 1, "match": ["cloth", "sewing", "stitch", "tailor", "fabric", "textile"]},
+    {"id": "DAHZ87MtEdM", "page": 1, "match": ["paper", "craft", "origami"]},
+    {"id": "DAHeVjC2FvQ", "page": 2, "match": ["calendar", "diary", "planner"]},
+    {"id": "DAHeVjC2FvQ", "page": 3, "match": ["calendar", "diary", "planner"]},
+    {"id": "DAHXIrOCsvQ", "page": 1, "match": ["notebook", "notebooks", "stationery"]},
+    {"id": "DAHTMPB389I", "page": 1, "match": ["bookmark", "bookmarks"]},
+    {"id": "DAHdCkXoNTY", "page": 1, "match": ["recycling", "recycle", "waste", "upcycle"]},
+    {"id": "DAHc1FgPKwA", "page": 1, "match": ["recycling", "recycle", "waste", "compost"]},
+    {"id": _USE_LATER, "page": 6, "match": ["upcycle", "bottle", "plant", "plants", "planter", "garden"]},
+    {"id": "DAHXICDeNIE", "page": 1, "match": ["bird", "birds", "animal", "animals", "nature", "tree", "trees"]},
+    {"id": "DAHTeAT1Vj4", "page": 1, "match": ["old age", "elderly", "elders", "senior", "seniors"]},
+    {"id": _USE_LATER, "page": 5, "match": ["old age", "elderly", "elders", "senior", "seniors"]},
+    {"id": "DAHTMM0lhes", "page": 1, "match": ["beach", "coastal", "ocean"]},
+    {"id": "DAHYboOxw84", "page": 1, "match": ["beach", "coastal", "ocean"]},
+    {"id": "DAHUsLolpMs", "page": 1, "match": ["game", "games", "board"]},
+    {"id": "DAHcdGza-10", "page": 1, "match": ["popsicle", "science puzzles"]},
+    {"id": _USE_LATER, "page": 7, "match": ["tangram"]},
+    {"id": _USE_LATER, "page": 9, "match": ["kaleidoscope"]},
+    {"id": "DAHbKnEp3qw", "page": 1, "match": ["toy", "toys", "teddy", "doll"]},
+    {"id": "DAHZwBL9Xug", "page": 1, "match": ["diwali", "festival", "gift"]},
+]
+STUDENT_POOL: list[dict] = [
+    {"id": "DAHZ2wZyjXc", "page": 1, "general": True, "match": ["ai", "analytical", "digital", "coding"]},
+    {"id": "DAHdrWIG9Vc", "page": 1, "general": True, "match": ["critical", "thinking", "logical"]},
+    {"id": "DAHVocC9OXo", "page": 1, "general": True, "match": ["communication", "english"]},
+    {"id": "DAHZYW7MfuE", "page": 1, "general": True, "match": ["bridge"]},
+    {"id": "DAHdONLRMwE", "page": 1, "general": True, "match": []},
+    {"id": "DAHVoAFFhfk", "page": 1, "general": True, "match": ["communication"]},
+    {"id": "DAHdONLRMwE", "page": 2, "general": True, "match": []},
+    {"id": "DAHa27RNquA", "page": 1, "general": True, "match": ["analytical"]},
+    {"id": "DAHdONLRMwE", "page": 3, "general": True, "match": []},
+    {"id": "DAHZeOLiphM", "page": 1, "general": True, "match": ["leadership"]},
 ]
 _SIZE = {"width": 1200, "height": 816}
 DEFAULT_TEMPLATES: dict[str, dict] = {
-    "volunteer:event": {"design_id": "DAHZwv0qCN0", "pages": [1], "looks": VOLUNTEER_LOOKS, "fallback_ids": ["DAHME9X6no0"], **_SIZE},
-    "volunteer:program": {"design_id": "DAHZwv0qCN0", "pages": [1], "looks": VOLUNTEER_LOOKS, "fallback_ids": ["DAHME9X6no0"], **_SIZE},
-    "volunteer:activity": {"design_id": "DAHZwv0qCN0", "pages": [1], "looks": VOLUNTEER_LOOKS, "fallback_ids": ["DAHME9X6no0"], **_SIZE},
-    "volunteer:*": {"design_id": "DAHZwv0qCN0", "pages": [1], "looks": VOLUNTEER_LOOKS, "fallback_ids": ["DAHME9X6no0"], **_SIZE},
-    "student:*": {"design_id": "DAHZeOLiphM", "pages": [1], "fallback_ids": ["DAHc2i74d4k"], **_SIZE},
+    **{f"volunteer:{w}": {"design_id": "DAHZwv0qCN0", "pool": VOLUNTEER_POOL, **_SIZE} for w in ("event", "program", "activity", "*")},
+    **{f"student:{w}": {"design_id": "DAHZeOLiphM", "pool": STUDENT_POOL, **_SIZE} for w in ("program", "*")},
 }
 
 ACCENTS = {  # theme keyword -> title colour (all readable on light backgrounds)
@@ -116,6 +159,7 @@ class CertSpec:
     variant: int = 0             # background page the user picked (1-based), 0 = automatic
     output_format: str = ""      # png | pdf
     target_design_id: str = ""   # existing Canva design ID to append a page into (instead of copy-design)
+    look_id: str = ""            # "design:page" chosen for this certificate; fixed once chosen
     reads_name_box: bool = False  # the caller places the recipient name from the returned "Name box"
 
     @classmethod
@@ -181,21 +225,58 @@ def load_templates() -> dict[str, dict]:
         return dict(_tpl_cache["data"])
 
 
+def look_key(item: dict) -> str:
+    return f"{item['id']}:{item['page']}"
+
+
+def rank_looks(pool: list[dict], spec: CertSpec, used: dict[str, float]) -> list[dict]:
+    """Order the approved designs for this event. A design never used comes first, then the least recently used.
+
+    Matching artwork wins, unless it was one of the last few designs used: then a neutral design takes the turn,
+    so two events in a row (batch 37, batch 38) never look the same.
+    """
+    def hits(item: dict, text: str) -> int:
+        return sum(1 for w in item.get("match") or [] if re.search(rf"\b{re.escape(w)}\b", text.lower()))
+
+    def by_turn(items: list[dict]) -> list[dict]:
+        return sorted(items, key=lambda i: used.get(look_key(i), 0.0))  # stable: list order breaks ties
+
+    asked = by_turn([i for i in pool if spec.theme and hits(i, spec.theme)])
+    fitting = by_turn([i for i in pool if hits(i, spec.work_name)])
+    general = by_turn([i for i in pool if i.get("general")])
+    recent = set(sorted(used, key=used.get, reverse=True)[:5])
+    fresh_fit = sorted((i for i in fitting if look_key(i) not in used),
+                       key=lambda i: (-hits(i, spec.work_name), bool(i.get("general"))))  # closest artwork first
+    rested_fit = [i for i in fitting if look_key(i) in used and look_key(i) not in recent]
+    never_general = [i for i in general if look_key(i) not in used]
+    out: list[dict] = []
+    for item in [*asked, *fresh_fit, *never_general, *rested_fit, *general, *fitting]:
+        if item not in out:
+            out.append(item)
+    return out
+
+
 def _apply_look(entry: dict, spec: CertSpec) -> dict:
-    """Swap in the approved themed design whose keywords best match; a requested theme outranks the event name."""
-    best, best_score = None, 0
-    for look in entry.get("looks") or []:
-        words = [str(w).lower() for w in look.get("match") or []]
-        hits = lambda text: sum(1 for w in words if re.search(rf"\b{re.escape(w)}\b", text.lower()))  # noqa: E731
-        score = 10 * hits(spec.theme or "") + hits(spec.work_name or "")
-        if score > best_score:
-            best, best_score = look, score
-    if not best:
+    """Resolve a pool entry to the design already chosen for this certificate."""
+    pool = entry.get("pool")
+    if not pool or entry.get("design_id") not in {i["id"] for i in pool}:  # one design pinned in the JSON file
         return entry
-    # name/autofill settings belong to the default design, not to the themed one
-    base = {k: v for k, v in entry.items() if k not in ("name_hint", "name_locator_id", "autofill_design_id", "autofill_fields")}
-    fallbacks = [entry["design_id"], *(entry.get("fallback_ids") or [])]
-    return {**base, **best, "fallback_ids": [d for d in fallbacks if d != best["design_id"]]}
+    chosen = next((i for i in pool if look_key(i) == spec.look_id), None)
+    return {**entry, "design_id": chosen["id"], "pages": [chosen["page"]]} if chosen else entry
+
+
+def reserve_look(spec: CertSpec, entry: dict) -> list[tuple[str, int]]:
+    """Choose the design for a new certificate and mark it used, in one step. Returns it with the next best ones."""
+    pool = entry.get("pool")
+    if not pool or entry.get("design_id") not in {i["id"] for i in pool}:
+        return [(entry["design_id"], choose_page(spec, entry))] + [(d, 1) for d in entry.get("fallback_ids") or []]
+    with STORE.design_turn() as (used, mark):
+        ranked = rank_looks(pool, spec, used)
+        if spec.variant and 1 <= spec.variant <= len(ranked):  # the user asked for option N
+            ranked.insert(0, ranked.pop(spec.variant - 1))
+        mark(look_key(ranked[0]))
+    spec.look_id = look_key(ranked[0])
+    return [(i["id"], i["page"]) for i in ranked[:6]]
 
 
 def pick_template(spec: CertSpec) -> tuple[str, dict]:
@@ -254,7 +335,8 @@ KEEP_SUFFIX_RE = re.compile(r"^she builds$", re.I)  # suffixes that are part of 
 
 def printed_work_name(work: str) -> str:
     """Titles add a city or batch after the name ("Cloth Bag Making - Pune"); certificates print only the name."""
-    head, *rest = [p.strip() for p in re.split(r"\s+-\s+", work.strip())]
+    head, *rest = [p.strip() for p in re.split(r"\s+-\s*|\s*-\s+", work.strip())]
+    head = re.sub(r"\s*\bbatch\s*[-#]?\s*\d+\s*$", "", head, flags=re.I) or head
     return " - ".join([head, *[p for p in rest if KEEP_SUFFIX_RE.match(p)]])
 
 
@@ -375,6 +457,10 @@ def accent_for(spec: CertSpec) -> str:
             return colour
     seed = int(hashlib.sha1((spec.event_id or spec.work_name or "te").encode()).hexdigest(), 16)
     return SEEDED_ACCENTS[seed % len(SEEDED_ACCENTS)]
+
+
+def same_look(spec: CertSpec, old: CertSpec) -> bool:
+    return spec.theme == old.theme and spec.variant == old.variant and spec.cert_type == old.cert_type
 
 
 def choose_page(spec: CertSpec, entry: dict) -> int:
@@ -679,7 +765,9 @@ def plan_body_ops(body_el: El, spec: CertSpec) -> tuple[list[dict], list[str]]:
                 pieces.append((new_quoted + old_word, f"{new_quoted} {old_word}"))
             if dm and new_phrase and not body[wm.end("word"):dm.start("phrase")].strip():
                 old_tail = body[wm.start("word"):dm.start("phrase")] + old_phrase
-                new_tail = f"{spec.word} {new_phrase}"
+                own_line = body[:wm.start("word")].endswith("\n")
+                # Start the date on its own line, so a year is never left alone at the end.
+                new_tail = f"{spec.word}{' ' if own_line else chr(10)}{new_phrase}"
                 if old_tail != new_tail:
                     pieces.append((old_tail, new_tail))
         elif dm and new_phrase and old_phrase != new_phrase:
@@ -787,6 +875,11 @@ def check_draft(els: list[El], roles: dict[str, El], spec: CertSpec, name: str, 
     for e in els:
         if e.kind == "text" and PLACEHOLDER_RE.search(e.text or ""):
             out.append(f"Placeholder text is left on the page: “{e.text.strip()[:40]}”.")
+    return out + layout_problems(cur, width, height)
+
+
+def layout_problems(cur: dict[str, El], width: float, height: float) -> list[str]:
+    out: list[str] = []
     shown = ("title", "greeting", "name", "body", "closing", "website", "vision")
     boxes = [(r, cur[r]) for r in shown if cur.get(r) and cur[r].width and cur[r].height and cur[r].text.strip()]
     for r, e in boxes:
@@ -858,6 +951,23 @@ class JobStore:
         with self._lock, self._conn() as c:
             c.execute("INSERT OR REPLACE INTO cert_jobs (key, data, updated) VALUES (?,?,?)",
                       (key, json.dumps(job, default=str), job["updated"]))
+
+
+    @contextmanager
+    def design_turn(self):
+        """Read when each design was last used and mark one as used, safely across threads and processes."""
+        with self._lock:
+            c = self._conn()
+            try:
+                c.isolation_level = None
+                c.execute("CREATE TABLE IF NOT EXISTS design_use (look TEXT PRIMARY KEY, turn INTEGER)")
+                c.execute("BEGIN IMMEDIATE")
+                used = {k: float(t) for k, t in c.execute("SELECT look, turn FROM design_use")}
+                nxt = int(max(used.values(), default=0)) + 1
+                yield used, lambda look: c.execute("INSERT OR REPLACE INTO design_use VALUES (?,?)", (look, nxt))
+                c.execute("COMMIT")
+            finally:
+                c.close()
 
 
 STORE = JobStore(JOB_DB)
@@ -980,6 +1090,13 @@ def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -
     mw = CERT_WORD_RE.search(message)
     if mw:
         data["word"] = mw.group(1).lower()
+    if NAME_BOX_RE.search(message) or TARGET_DESIGN_RE.search(message):
+        # Automated request: the type and the word come only from what TE-Certificate sent, never from a model guess,
+        # so two batches of one event always get the same wording.
+        if not EVENT_TYPE_RE.search(message):
+            data["mode"] = ""
+        if not mw:
+            data["word"] = ""
     me = EVENT_TYPE_RE.search(message)
     if me:
         data["mode"] = "virtual" if me.group(1).lower() in ("virtual", "online") else "in_person"
@@ -1036,10 +1153,6 @@ def _progress(pid: Optional[str], primary: str, secondary: str = "", kind: str =
     emit_progress(pid, {"primary": primary, "secondary": secondary[:60], "kind": kind})
 
 
-def _template_sources(entry: dict, page: int) -> list[tuple[str, int]]:
-    return [(entry["design_id"], page)] + [(d, 1) for d in entry.get("fallback_ids") or []]
-
-
 def _open_copy(sess: Any, source_id: str, page: Optional[int], pid: Optional[str]) -> tuple[str, str]:
     _progress(pid, "Copying certificate template", source_id, "edit")
     args: dict[str, Any] = {"design_id": source_id, "user_intent": "Copy the Team Everest certificate template"}
@@ -1052,17 +1165,25 @@ def _open_copy(sess: Any, source_id: str, page: Optional[int], pid: Optional[str
     return new_id, _edit_url(data)
 
 
-def _first_that_opens(sources: list[tuple[str, int]], action) -> tuple[Any, str]:
+def _first_that_opens(sources: list[tuple[str, int]], action) -> tuple[Any, tuple[str, int]]:
     """Try each approved source in turn when the connected Canva account cannot open one."""
     for i, (design_id, page) in enumerate(sources):
         try:
-            return action(design_id, page), design_id
+            return action(design_id, page), (design_id, page)
         except CanvaError as err:
             no_access = re.search(r"permission|not allowed|not.?found|access", str(err), re.I)
             if not no_access or i == len(sources) - 1:
                 raise
             print(f"[cert] cannot open template {design_id}, trying the next one", flush=True)
     raise CanvaError("No template configured")
+
+
+def _remember_look(spec: CertSpec, used: tuple[str, int]) -> None:
+    key = f"{used[0]}:{used[1]}"
+    if spec.look_id and key != spec.look_id:  # the first choice could not be opened
+        spec.look_id = key
+        with STORE.design_turn() as (_, mark):
+            mark(key)
 
 
 def _count_design_pages(sess: Any, design_id: str) -> int:
@@ -1200,35 +1321,47 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
         return collect_elements(_read_txn(sess, design_id, txn, ["design_content"], page_index=page))[0]
 
     _progress(pid, "Checking the certificate", name, "read")
+    # Text boxes that already touch in the approved design are the designer's choice, not a fault of this edit.
+    accepted = set(layout_problems(roles, w, h))
+    notes: list[str] = []
     els = read()
+    body0 = next((e for e in els if roles.get("body") and e.locator_id == roles["body"].locator_id), None)
+    if body0 and _norm(body0.text) != _norm(target_body(spec)):  # a piece-by-piece edit did not take
+        _edit(sess, txn, [{"type": "replace_text", "locator_id": body0.locator_id, "text": target_body(spec)}], pid, page_index=page)
+        notes.append("The sentence was replaced as a whole, so the event name may not be bold.")
+        els = read()
     body = next((e for e in els if roles.get("body") and e.locator_id == roles["body"].locator_id), None)
     for _ in range(3):  # a long event name adds a line: shrink the body slightly instead of letting it collide
-        if not body or body.font_size <= 20 or not any("body" in p and "overlap" in p for p in check_draft(els, roles, spec, shown, w, h)):
+        if not body or body.font_size <= 20 or not any("body" in p and "overlap" in p and p not in accepted for p in check_draft(els, roles, spec, shown, w, h)):
             break
         _edit(sess, txn, [{"type": "format_text", "locator_id": body.locator_id,
                            "formatting": {"fontSize": round(max(20.0, body.font_size * 0.9), 1)}}], pid, page_index=page)
         els = read()
         body = next((e for e in els if e.locator_id == body.locator_id), None)
-    problems = check_draft(els, roles, spec, shown, w, h)
+    problems = [p for p in check_draft(els, roles, spec, shown, w, h) if p not in accepted]
     _progress(pid, "Rendering preview", name, "read")
     preview = _preview_url(_read_txn(sess, design_id, txn, ["thumbnails"], page_index=page))
     seen, note = look_at_preview(preview, shown)
-    return {"preview_url": preview, "problems": problems + seen, "qa_notes": [note] if note else []}
+    return {"preview_url": preview, "problems": problems + seen, "qa_notes": notes + ([note] if note else [])}
 
 
 def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reuse_page: int = 0) -> dict:
     tpl_key, entry = pick_template(spec)
-    page = choose_page(spec, entry)
-    sources = _template_sources(entry, page)
+    from_pool = not spec.target_design_id or _uses_type_template(spec)
+    sources: list[tuple[str, int]] = []
+    if from_pool and not reuse_page:
+        sources = reserve_look(spec, entry)
     if spec.target_design_id:
         design_id = spec.target_design_id
-        if not _uses_type_template(spec):
+        if not from_pool:
             sources = [(design_id, 1)]
         if reuse_page:  # the page from the expired draft is still there; do not add another one
             target_page = reuse_page
         else:
-            target_page, _ = _first_that_opens(
+            target_page, used = _first_that_opens(
                 sources, lambda src, p: _append_template_page(sess, design_id, pid, source_id=src, base_page=p))
+            if from_pool:
+                _remember_look(spec, used)
         edit_url = f"https://www.canva.com/design/{design_id}/edit"
     else:
         fast = _try_autofill(sess, entry, spec, name, pid)
@@ -1236,7 +1369,8 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
             fast.update(template_key=tpl_key, page=1)
             return fast
         (design_id, edit_url), used = _first_that_opens(sources, lambda src, p: _open_copy(sess, src, p, pid))
-        if used != entry["design_id"]:
+        _remember_look(spec, used)
+        if used[0] != entry["design_id"]:
             entry = {k: v for k, v in entry.items() if k not in ("name_hint", "name_locator_id")}
         target_page = 1
     txn, els, _, read_data = _open_transaction(sess, design_id, pid, page_index=target_page)
@@ -1262,8 +1396,9 @@ def revise_preview(sess: Any, job: dict, spec: CertSpec, pid: Optional[str]) -> 
     name = spec.names[0] if spec.names else " "
     old = CertSpec.from_dict(job.get("spec"))
     page = int(job.get("page") or 1) if job.get("target_design_id") else 1
-    switch_look = pick_template(spec)[1]["design_id"] != pick_template(old)[1]["design_id"] and (
-        not spec.target_design_id or _uses_type_template(spec))
+    if same_look(spec, old):
+        spec.look_id = old.look_id  # changing a name or date keeps the design
+    switch_look = not same_look(spec, old) and (not spec.target_design_id or _uses_type_template(spec))
     if (job.get("autofill") or not job.get("transaction_id") or spec.variant != old.variant
             or spec.cert_type != old.cert_type or switch_look):
         if job.get("transaction_id"):
