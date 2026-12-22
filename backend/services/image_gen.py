@@ -348,14 +348,12 @@ def remove_background(session: Any, media_id: str) -> str:
 CANVA_BG_POOL = [
     "MAHdPB3-860",
     "MAFaXofthDA",
-    "MAHaroDI3DM",
 ]
 
 CANVA_PERSON_POOL = [
     "MAHdxjK59h0",
     "MAHcXRhyWwQ",
     "MAGsF-hz9TQ",
-    "MAHarUsGZoU",
 ]
 
 

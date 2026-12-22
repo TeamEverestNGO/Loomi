@@ -674,6 +674,8 @@ def plan_text_ops(roles: dict[str, El], spec: CertSpec, name: str, title: str) -
 def wants_background(spec: CertSpec) -> bool:
     if THEMED_BACKGROUNDS == "never":
         return False
+    if spec.target_design_id:
+        return True
     return THEMED_BACKGROUNDS == "always" or bool(spec.theme.strip())
 
 
