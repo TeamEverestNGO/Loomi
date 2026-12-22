@@ -1435,6 +1435,9 @@ def _commit(sess: Any, txn: str, pid: Optional[str]) -> None:
     call(sess, "edit-design", {"transaction_id": txn, "finalize": "commit", "user_intent": "Save the approved certificate"})
 
 
+PNG_EXPORT_SIZE = (3600, 2448)  # 3x the 1200x816 page, so printed text and the logo stay sharp
+
+
 def _export(
     sess: Any,
     design_id: str,
@@ -1449,9 +1452,7 @@ def _export(
     errors: list[str] = []
     extra_pages: dict[str, Any] = {"pages": pages} if pages else {}
     extra_dim: dict[str, Any] = (
-        {"width": int(width), "height": int(height)}
-        if fmt == "png" and width and height
-        else {}
+        {"width": int(width or PNG_EXPORT_SIZE[0]), "height": int(height or PNG_EXPORT_SIZE[1])} if fmt == "png" else {}
     )
     attempts = [
         {"type": fmt, "export_quality": "pro", **extra_pages, **extra_dim},
@@ -1463,6 +1464,8 @@ def _export(
             data = call(sess, "export-design", {**base, "format": f})
             urls = [u for u in find_urls(data) if "canva.com/design" not in u and "/d/" not in u]
             if urls:
+                if extra_dim and "width" not in f:
+                    print(f"[cert] Canva refused {extra_dim}; {design_id} was exported at normal size and may look blurry", flush=True)
                 return urls
             errors.append(f"no URL in {str(data)[:120]}")
         except CanvaError as err:
@@ -1665,8 +1668,6 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
                 spec.output_format,
                 progress_id,
                 pages=export_pages,
-                width=1200 if spec.output_format == "png" else None,
-                height=816 if spec.output_format == "png" else None,
             )
     except Exception as err:
         return CertResult(f"Saving failed: {str(err)[:300]}. The draft is still open; reply **yes** to retry.", status="error")
