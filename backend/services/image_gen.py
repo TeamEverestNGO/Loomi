@@ -310,13 +310,79 @@ def _canva_generate(session: Any, prompt: str, width: int, height: int, progress
     raise ImageGenError("Canva image generation timed out")
 
 
+PERSONAS = [
+    "smiling young Indian woman volunteer in a pastel casual kurti",
+    "friendly young Indian man volunteer in a light blue button-down shirt",
+    "cheerful Indian college woman in a warm mustard sweater",
+    "smiling young Indian man in an olive green polo t-shirt",
+    "warm smiling Indian woman educator in a simple cotton top",
+    "friendly young Indian man in a casual denim overshirt",
+    "enthusiastic Indian student volunteer in a neat casual shirt",
+    "smiling young Indian woman in a soft teal casual shirt",
+]
+
+
+def person_prompt(cert_type: str, seed: int = 0) -> str:
+    rnd = random.Random(seed)
+    persona = PERSONAS[seed % len(PERSONAS)]
+    role = "student" if cert_type == "student" else "volunteer"
+    return (
+        f"Waist-up studio portrait of a {persona} ({role}), facing the camera with a warm natural smile, "
+        "holding a clean completely blank solid white rectangular cardboard sign with both hands at chest-waist level. "
+        "The white sign must be 100% empty and blank with ZERO text, ZERO letters, ZERO numbers, ZERO symbols. "
+        "Plain solid light studio background, soft even lighting, crisp realistic photography."
+    )
+
+
+def remove_background(session: Any, media_id: str) -> str:
+    """Strip the background from a Canva media ID via remove-background, returning the new transparent media ID."""
+    raw = session.call(
+        "remove-background",
+        {"sourceMedia": {"type": "MEDIA", "id": media_id}, "user_intent": "Remove studio background from volunteer portrait"},
+    )
+    data = _parse_json(raw)
+    new_id = _find_key(data.get("result") or data, ("media_id", "mediaId", "asset_id", "id"))
+    return new_id or media_id
+
+
+CANVA_BG_POOL = [
+    "MAHdPB3-860",
+    "MAFaXofthDA",
+    "MAHaroDI3DM",
+]
+
+CANVA_PERSON_POOL = [
+    "MAHdxjK59h0",
+    "MAHcXRhyWwQ",
+    "MAGsF-hz9TQ",
+    "MAHarUsGZoU",
+]
+
+
+def get_person_media_id(
+    session: Any,
+    cert_type: str,
+    theme: str,
+    work_name: str,
+    progress: Progress = None,
+    unique_key: str = "",
+) -> Optional[str]:
+    """Pick a distinct existing Canva portrait from the Team Everest library (seeded per event)."""
+    if IMAGE_PROVIDER == "none":
+        return None
+    seed = int(hashlib.sha1(f"person|{unique_key}".encode()).hexdigest(), 16) if unique_key else 0
+    return CANVA_PERSON_POOL[seed % len(CANVA_PERSON_POOL)]
+
+
 def get_background_media_id(
     session: Any, theme: str, work_name: str, width: int, height: int, progress: Progress = None, unique_key: str = ""
 ) -> Optional[str]:
-    """Return a Canva media ID for a themed background, or None when generation is off or fails."""
+    """Return a Canva media ID for a themed background (prefers existing Canva library when no custom theme is given)."""
     if IMAGE_PROVIDER == "none":
         return None
     seed = int(hashlib.sha1(unique_key.encode()).hexdigest(), 16) % (2**31) if unique_key else 0
+    if not (theme or "").strip() and CANVA_BG_POOL:
+        return CANVA_BG_POOL[seed % len(CANVA_BG_POOL)]
     prompt = background_prompt(theme, work_name, seed)
     order = ["openai", "pillow"] if IMAGE_API_URL else ["pillow"]
     errors = []

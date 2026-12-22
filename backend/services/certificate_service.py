@@ -464,7 +464,10 @@ def collect_elements(obj: Any) -> tuple[list[El], list[str]]:
         if loc and loc not in seen:
             seen.add(loc)
             typ = str(node.get("type") or node.get("element_type") or node.get("kind") or "").lower()
-            has_bg_media = isinstance(node.get("background"), dict) and bool(node["background"].get("media"))
+            has_bg_media = (
+                (isinstance(node.get("background"), dict) and bool(node["background"].get("media")))
+                or (isinstance(node.get("fill"), dict) and bool(node["fill"].get("media")))
+            )
             if any(t in typ for t in ("image", "media", "photo", "video")) or "asset_id" in node or "media_id" in node or has_bg_media:
                 kind = "image"
             elif any(t in typ for t in ("shape", "rect", "graphic", "path", "line", "sticker")):
@@ -549,9 +552,22 @@ def background_element(els: list[El], width: float, height: float) -> Optional[E
     page_area = max(1.0, width * height)
     imgs = [
         e for e in els
-        if e.kind == "image" and e.locator_id != e.page_id and e.width * e.height >= 0.6 * page_area
+        if e.kind in ("image", "shape") and e.locator_id != e.page_id and e.width * e.height >= 0.6 * page_area
     ]
     return max(imgs, key=lambda e: e.width * e.height) if imgs else None
+
+
+def person_element(els: list[El], width: float, height: float) -> Optional[El]:
+    """Find the left-side volunteer/student portrait holding the sign (~443x557 on 1200x816)."""
+    cands = [
+        e for e in els
+        if e.kind in ("image", "shape")
+        and e.locator_id != e.page_id
+        and e.left < 0.25 * width
+        and 0.20 * width <= e.width <= 0.55 * width
+        and 0.45 * height <= e.height <= 0.85 * height
+    ]
+    return max(cands, key=lambda e: e.width * e.height) if cands else None
 
 
 # ======================================================================= edit planning
@@ -941,6 +957,18 @@ def plan_theme_ops(sess: Any, spec: CertSpec, entry: dict, els: list[El], roles:
                   "alt_text": alt, "left": 0, "top": 0, "width": w, "height": h}
     else:
         notes.append("No background slot found in the template; kept the original background.")
+    person = person_element(els, w, h)
+    if person:
+        person_mid = image_gen.get_person_media_id(
+            sess, spec.cert_type, spec.theme, spec.work_name, _img_progress,
+            unique_key=f"{spec.event_id or spec.work_name}|{name}",
+        )
+        if person_mid:
+            ops.append({
+                "type": "update_fill", "locator_id": person.locator_id,
+                "asset_type": "image", "asset_id": person_mid,
+                "alt_text": f"Portrait: {spec.work_name}"[:240],
+            })
     return ops, insert, notes
 
 
