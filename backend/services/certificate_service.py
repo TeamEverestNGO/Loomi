@@ -94,6 +94,7 @@ class CertSpec:
     theme: str = ""              # free text visual request
     variant: int = 0             # background page the user picked (1-based), 0 = automatic
     output_format: str = ""      # png | pdf
+    target_design_id: str = ""   # existing Canva design ID to append a page into (instead of copy-design)
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "CertSpec":
@@ -255,7 +256,7 @@ def missing_fields(spec: CertSpec) -> list[str]:
     miss = []
     if spec.cert_type not in ("volunteer", "student"):
         miss.append("certificate type (volunteer thank-you or student completion)")
-    if not spec.names:
+    if not spec.names and not spec.target_design_id:
         miss.append("recipient name(s), spelled exactly")
     if not spec.work_name:
         miss.append("program / event / activity name (or the Tech event title)")
@@ -598,23 +599,24 @@ def plan_body_ops(body_el: El, spec: CertSpec) -> tuple[list[dict], list[str]]:
 
 
 def plan_text_ops(roles: dict[str, El], spec: CertSpec, name: str, title: str) -> tuple[list[dict], list[str]]:
-    ops: list[dict] = [{"type": "update_title", "title": title}]
+    ops: list[dict] = [] if spec.target_design_id else [{"type": "update_title", "title": title}]
     warnings: list[str] = []
     name_el = roles.get("name")
     if not name_el:
         raise CanvaError("Could not find the recipient-name text box in the template. Set 'name_hint' in certificate_templates.json.")
-    if name_el.text.strip() != name:
-        ops.append({"type": "replace_text", "locator_id": name_el.locator_id, "text": name})
-    if 0 < name_el.width < 520 or (len(name) > 16 and name_el.width < 630):
-        new_w = 630.0 if len(name) > 16 else 560.0
+    effective_name = " " if (spec.target_design_id and name.strip() in ("", "${Name}", "${name}")) else name
+    if name_el.text != effective_name and (effective_name != " " or name_el.text.strip() != ""):
+        ops.append({"type": "replace_text", "locator_id": name_el.locator_id, "text": effective_name})
+    if effective_name.strip() and (0 < name_el.width < 520 or (len(effective_name) > 16 and name_el.width < 630)):
+        new_w = 630.0 if len(effective_name) > 16 else 560.0
         new_left = max(60.0, min(140.0, name_el.left + (name_el.width - new_w) / 2.0))
         ops += [
             {"type": "resize_element", "locator_id": name_el.locator_id, "width": new_w},
             {"type": "position_element", "locator_id": name_el.locator_id, "top": round(name_el.top, 1), "left": round(new_left, 1)},
         ]
-    if len(name) > 20:
+    if len(effective_name.strip()) > 20:
         ops.append({"type": "format_text", "locator_id": name_el.locator_id, "formatting": {"fontSize": 28}})
-    elif len(name) > 16:
+    elif len(effective_name.strip()) > 16:
         ops.append({"type": "format_text", "locator_id": name_el.locator_id, "formatting": {"fontSize": 32}})
     body_el = roles.get("body")
     if body_el:
@@ -749,6 +751,7 @@ def _llm_json(cfg: dict, system: str, messages: list[dict]) -> tuple[dict, int, 
 
 APPROVE_RE = re.compile(r"^\s*(yes|y|yeah|yep|ok|okay|approve[d]?|commit|save( it)?|looks good|go ahead|confirm(ed)?|perfect|done|proceed)\b[\s.!]*$", re.I)
 CANCEL_RE = re.compile(r"^\s*(no|cancel|discard|drop it|stop|never ?mind)\b[\s.!]*$", re.I)
+TARGET_DESIGN_RE = re.compile(r"Target\s+Canva\s+Design\s+ID\s*:\s*(D[a-zA-Z0-9_-]{10})", re.I)
 
 
 def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -> tuple[str, dict, int, int]:
@@ -774,6 +777,11 @@ def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -
     m = EVENT_TITLE_RE.search(message)  # regex beats the model for the structured Tech title
     if m:
         data["event_title"] = m.group(0)
+    mt = TARGET_DESIGN_RE.search(message)
+    if mt:
+        data["target_design_id"] = mt.group(1)
+        if not data.get("names"):
+            data["names"] = [" "]
     intent = str(data.pop("intent", "") or "new")
     if job and job.get("status") == "preview":
         old_work = ((job.get("spec") or {}).get("work_name") or "").strip().lower()
@@ -829,12 +837,37 @@ def _open_copy(sess: Any, source_id: str, page: Optional[int], pid: Optional[str
     return new_id, _edit_url(data)
 
 
-def _open_transaction(sess: Any, design_id: str, pid: Optional[str]) -> tuple[str, list[El], list[str], Any]:
-    _progress(pid, "Reading certificate layout", design_id, "read")
+def _count_design_pages(sess: Any, design_id: str) -> int:
+    res = call(sess, "get-design-pages", {
+        "design_id": design_id, "offset": 1, "limit": 100,
+        "user_intent": f"Count existing pages in {design_id}",
+    })
+    items = (res.get("items") if isinstance(res, dict) else None) or []
+    nums = [int(it.get("page_number") or it.get("index") or 0) for it in items if isinstance(it, dict)]
+    return max(nums) if nums else len(items)
+
+
+def _append_template_page(sess: Any, target_id: str, template_id: str, template_page: int, pid: Optional[str]) -> int:
+    before = _count_design_pages(sess, target_id)
+    _progress(pid, "Adding certificate page", f"{target_id} (page {before + 1})", "edit")
+    call(sess, "merge-designs", {
+        "type": "modify_existing_design",
+        "design_id": target_id,
+        "operations": [{
+            "type": "insert_pages",
+            "source": {"type": "design", "design_id": template_id, "page_numbers": [template_page]},
+        }],
+        "user_intent": f"Append template page {template_page} from {template_id} into {target_id}",
+    })
+    return before + 1
+
+
+def _open_transaction(sess: Any, design_id: str, pid: Optional[str], page_index: int = 1) -> tuple[str, list[El], list[str], Any]:
+    _progress(pid, "Reading certificate layout", f"{design_id} · p.{page_index}", "read")
     data = call(sess, "read-design", {
         "design_id": design_id, "open_transaction": True,
-        "filter": {"fields": ["design_metadata", "page_metadata", "design_content"], "page_indices": [1]},
-        "user_intent": "Open the certificate copy for editing",
+        "filter": {"fields": ["design_metadata", "page_metadata", "design_content"], "page_indices": [page_index]},
+        "user_intent": f"Open page {page_index} of {design_id} for editing",
     })
     txn = find_key(data, ("transaction_id", "transactionId"))
     if not txn:
@@ -843,10 +876,10 @@ def _open_transaction(sess: Any, design_id: str, pid: Optional[str]) -> tuple[st
     return txn, els, pages, data
 
 
-def _read_txn(sess: Any, design_id: str, txn: str, fields: list[str]) -> Any:
+def _read_txn(sess: Any, design_id: str, txn: str, fields: list[str], page_index: int = 1) -> Any:
     return call(sess, "read-design", {
         "design_id": design_id, "transaction_id": txn,
-        "filter": {"fields": fields, "page_indices": [1], "thumbnail_pages": [1]},
+        "filter": {"fields": fields, "page_indices": [page_index], "thumbnail_pages": [page_index]},
         "user_intent": "Check the certificate draft",
     })
 
@@ -856,10 +889,10 @@ def _preview_url(data: Any) -> str:
     return urls[0] if urls else ""
 
 
-def _edit(sess: Any, txn: str, ops: list[dict], pid: Optional[str]) -> Any:
+def _edit(sess: Any, txn: str, ops: list[dict], pid: Optional[str], page_index: int = 1) -> Any:
     _progress(pid, "Writing certificate text", f"{len(ops)} edit(s)", "edit")
     return call(sess, "edit-design", {
-        "transaction_id": txn, "page_index": 1, "finalize": "keep_open", "operations": ops,
+        "transaction_id": txn, "page_index": page_index, "finalize": "keep_open", "operations": ops,
         "user_intent": "Fill in the certificate details",
     })
 
@@ -903,25 +936,25 @@ def plan_theme_ops(sess: Any, spec: CertSpec, entry: dict, els: list[El], roles:
 
 
 def apply_edits(sess: Any, design_id: str, txn: str, text_ops: list[dict], theme_ops: list[dict],
-                insert: Optional[dict], els: list[El], pid: Optional[str]) -> list[str]:
+                insert: Optional[dict], els: list[El], pid: Optional[str], page_index: int = 1) -> list[str]:
     """All text + theme edits in ONE edit-design call; theme problems never block the certificate."""
     notes: list[str] = []
     try:
-        _edit(sess, txn, text_ops + theme_ops, pid)
+        _edit(sess, txn, text_ops + theme_ops, pid, page_index=page_index)
     except CanvaError as err:
         if not theme_ops:
             raise
-        _edit(sess, txn, text_ops, pid)
+        _edit(sess, txn, text_ops, pid, page_index=page_index)
         notes.append(f"Theme edits were skipped ({str(err)[:120]}).")
         return notes
     if insert:
         before = {e.locator_id for e in els}
         try:
-            _edit(sess, txn, [insert], pid)
-            after, _ = collect_elements(_read_txn(sess, design_id, txn, ["design_content"]))
+            _edit(sess, txn, [insert], pid, page_index=page_index)
+            after, _ = collect_elements(_read_txn(sess, design_id, txn, ["design_content"], page_index=page_index))
             new = [e for e in after if e.locator_id not in before]
             if new:
-                _edit(sess, txn, [{"type": "layer_element", "locator_id": new[0].locator_id, "position": "back"}], pid)
+                _edit(sess, txn, [{"type": "layer_element", "locator_id": new[0].locator_id, "position": "back"}], pid, page_index=page_index)
         except CanvaError as err:
             notes.append(f"Background could not be placed ({str(err)[:120]}).")
     return notes
@@ -956,22 +989,29 @@ def _try_autofill(sess: Any, entry: dict, spec: CertSpec, name: str, pid: Option
 
 def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str]) -> dict:
     tpl_key, entry = pick_template(spec)
-    fast = _try_autofill(sess, entry, spec, name, pid)
-    if fast:
-        fast.update(template_key=tpl_key, page=1)
-        return fast
     page = choose_page(spec, entry)
-    design_id, edit_url = _open_copy(sess, entry["design_id"], page, pid)
-    txn, els, pages, read_data = _open_transaction(sess, design_id, pid)
+    if spec.target_design_id:
+        design_id = spec.target_design_id
+        target_page = _append_template_page(sess, design_id, entry["design_id"], page, pid)
+        edit_url = f"https://www.canva.com/design/{design_id}/edit"
+    else:
+        fast = _try_autofill(sess, entry, spec, name, pid)
+        if fast:
+            fast.update(template_key=tpl_key, page=1)
+            return fast
+        design_id, edit_url = _open_copy(sess, entry["design_id"], page, pid)
+        target_page = 1
+    txn, els, pages, read_data = _open_transaction(sess, design_id, pid, page_index=target_page)
     roles = assign_roles(els, entry.get("name_hint", ""), entry.get("name_locator_id", ""))
     text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
     theme_ops, insert, theme_notes = plan_theme_ops(sess, spec, entry, els, roles, pages, pid, name=name)
-    notes += theme_notes + apply_edits(sess, design_id, txn, text_ops, theme_ops, insert, els, pid)
+    notes += theme_notes + apply_edits(sess, design_id, txn, text_ops, theme_ops, insert, els, pid, page_index=target_page)
     _progress(pid, "Rendering preview", name, "read")
-    thumb = _read_txn(sess, design_id, txn, ["thumbnails"])
-    edit_url = edit_url or _edit_url(read_data)
+    thumb = _read_txn(sess, design_id, txn, ["thumbnails"], page_index=target_page)
+    edit_url = _edit_url(read_data) or edit_url
     return {"design_id": design_id, "transaction_id": txn, "preview_url": _preview_url(thumb), "design_url": edit_url,
-            "template_key": tpl_key, "page": page, "notes": notes, "autofill": False}
+            "template_key": tpl_key, "page": target_page, "target_design_id": spec.target_design_id,
+            "notes": notes, "autofill": False}
 
 
 def _edit_url(data: Any) -> str:
@@ -1019,11 +1059,30 @@ def _commit(sess: Any, txn: str, pid: Optional[str]) -> None:
     call(sess, "edit-design", {"transaction_id": txn, "finalize": "commit", "user_intent": "Save the approved certificate"})
 
 
-def _export(sess: Any, design_id: str, fmt: str, pid: Optional[str]) -> list[str]:
+def _export(
+    sess: Any,
+    design_id: str,
+    fmt: str,
+    pid: Optional[str],
+    pages: Optional[list[int]] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> list[str]:
     _progress(pid, "Exporting certificate", fmt.upper(), "run")
     base = {"design_id": design_id, "user_intent": "Download the approved certificate"}
     errors: list[str] = []
-    for f in ({"type": fmt, "export_quality": "pro"}, {"type": fmt}):  # "pro" quality needs a paid plan
+    extra_pages: dict[str, Any] = {"pages": pages} if pages else {}
+    extra_dim: dict[str, Any] = (
+        {"width": int(width), "height": int(height)}
+        if fmt == "png" and width and height
+        else {}
+    )
+    attempts = [
+        {"type": fmt, "export_quality": "pro", **extra_pages, **extra_dim},
+        {"type": fmt, **extra_pages, **extra_dim},
+        {"type": fmt, **extra_pages},
+    ]
+    for f in attempts:
         try:
             data = call(sess, "export-design", {**base, "format": f})
             urls = [u for u in find_urls(data) if "canva.com/design" not in u and "/d/" not in u]
@@ -1219,7 +1278,16 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
                     job.update(fresh)
                     if fresh.get("transaction_id"):
                         _commit(sess, fresh["transaction_id"], progress_id)
-            downloads = _export(sess, job["design_id"], spec.output_format, progress_id)
+            export_pages = [int(job["page"])] if job.get("target_design_id") and job.get("page") else None
+            downloads = _export(
+                sess,
+                job["design_id"],
+                spec.output_format,
+                progress_id,
+                pages=export_pages,
+                width=1200 if spec.output_format == "png" else None,
+                height=816 if spec.output_format == "png" else None,
+            )
     except Exception as err:
         return CertResult(f"Saving failed: {str(err)[:300]}. The draft is still open; reply **yes** to retry.", status="error")
 
