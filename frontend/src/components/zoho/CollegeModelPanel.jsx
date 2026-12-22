@@ -15,6 +15,7 @@ import {
   Home,
   Landmark,
   Loader2,
+  RotateCcw,
   Save,
   ThumbsUp,
   Upload,
@@ -414,6 +415,7 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
   const [hideEmpty, setHideEmpty] = useState(false);
   const [activeSection, setActiveSection] = useState('p1');
   const [pushingZoho, setPushingZoho] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const fileRef = useRef(null);
 
   const records = data?.records || [];
@@ -495,6 +497,21 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
       notify?.(e.message, 'error');
     } finally {
       setPushingZoho(false);
+    }
+  };
+
+  const handleRetry = async (recordId) => {
+    setRetrying(true);
+    try {
+      const res = await fetch(`/api/college-model/${recordId}/retry`, { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || `Retry failed (${res.status})`);
+      notify?.('Extraction re-queued');
+      await reload(true);
+    } catch (e) {
+      notify?.(e.message, 'error');
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -745,6 +762,11 @@ export default function CollegeModelPanel({ tab = 'dashboard', setTab, notify, p
           }
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              {r.status === 'failed' && (
+                <Button size="sm" icon={RotateCcw} loading={retrying} onClick={() => handleRetry(r.id)}>
+                  Retry extraction
+                </Button>
+              )}
               {zohoSyncedCount(r) === 5 ? (
                 <StatusBadge tone="success" label="Synced to Zoho" />
               ) : (

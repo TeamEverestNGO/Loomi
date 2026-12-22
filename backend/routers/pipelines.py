@@ -276,3 +276,19 @@ async def push_college_model_zoho(
         raise HTTPException(status_code=404, detail=str(err))
     except Exception as err:
         raise HTTPException(status_code=500, detail=f"Zoho push failed: {err}")
+
+
+@router.post("/college-model/{record_id}/retry")
+async def retry_college_model_record(
+    record_id: int,
+    user_and_key=Depends(require_user),
+):
+    from backend.services.college_workdrive import retry_college_extraction
+
+    user, _ = user_and_key
+    try:
+        return await run_in_threadpool(retry_college_extraction, record_id, user["id"])
+    except ValueError as err:
+        raise HTTPException(status_code=404, detail=str(err))
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=f"Retry failed: {err}")

@@ -509,6 +509,36 @@ def _run_college_queue(jobs: list[dict[str, Any]], folder_id: str, user_id: Opti
         list(pool.map(_process_one, jobs))
 
 
+def retry_college_extraction(record_id: int, user_id: Optional[int] = None) -> dict[str, Any]:
+    """Re-queue a failed (or stuck) College Model extraction row."""
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM college_extractions WHERE id = ?", (record_id,)).fetchone()
+        if not row:
+            raise ValueError(f"College Model record {record_id} not found")
+        r = dict(row)
+        fpath = Path(r["file_path"]) if r.get("file_path") else None
+        has_local = bool(fpath and fpath.exists())
+        if not has_local and not r.get("workdrive_file_id"):
+            raise RuntimeError("Original PDF file is missing and has no WorkDrive file ID to re-download.")
+        conn.execute(
+            "UPDATE college_extractions SET status = 'queued', error_message = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (record_id,),
+        )
+    folder_id = r.get("workdrive_folder_id") or parse_workdrive_folder(get_college_workdrive_folder_url())[0]
+    job = {
+        "row_id": record_id,
+        "file_id": r.get("workdrive_file_id") or "",
+        "file_name": r.get("file_name") or f"record_{record_id}.pdf",
+        "path": str(fpath) if has_local else None,
+    }
+    threading.Thread(
+        target=_run_college_queue,
+        args=([job], folder_id, user_id if user_id is not None else r.get("user_id")),
+        daemon=True,
+    ).start()
+    return {"ok": True, "record_id": record_id, "status": "queued"}
+
+
 def sync_college_workdrive(
     folder_url: Optional[str] = None,
     *,
@@ -533,7 +563,7 @@ def sync_college_workdrive(
         pending_map = {
             r["workdrive_file_id"]: r["id"]
             for r in conn.execute(
-                "SELECT id, workdrive_file_id FROM college_extractions WHERE workdrive_file_id != '' AND status IN ('queued', 'extracting')"
+                "SELECT id, workdrive_file_id FROM college_extractions WHERE workdrive_file_id != '' AND status IN ('queued', 'extracting', 'failed')"
             ).fetchall()
         }
         jobs = []
@@ -547,6 +577,10 @@ def sync_college_workdrive(
                 if skip_pending:
                     skipped += 1
                     continue
+                conn.execute(
+                    "UPDATE college_extractions SET status = 'queued', error_message = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (pending_map[fid],),
+                )
                 jobs.append({**item, "row_id": pending_map[fid]})
                 continue
             cur = conn.execute(
