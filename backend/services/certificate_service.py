@@ -366,7 +366,10 @@ def is_design_id(v: str) -> bool:
 
 def call(sess: Any, tool: str, args: dict) -> Any:
     """Call a Canva tool and raise CanvaError on tool-level errors (they come back as text, not exceptions)."""
-    raw = sess.call(tool, args)
+    try:
+        raw = sess.call(tool, args, truncate=False)
+    except TypeError:
+        raw = sess.call(tool, args)
     low = (raw or "")[:600].lower()
     if (raw or "").startswith("[MCP Tool Error]") or '"error"' in low[:80] or "permission_denied" in low:
         raise CanvaError(f"{tool}: {raw[:400]}")

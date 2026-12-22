@@ -211,19 +211,19 @@ def _format_tool_output(result: Any, truncate: bool = True) -> str:
     return joined
 
 
-def _finalize(connector: dict, text: str) -> str:
+def _finalize(connector: dict, text: str, truncate: bool = True) -> str:
     url = (connector.get("url") or "").lower()
     if "zoho" in url or (connector.get("provider") or "").lower() == "zoho":
         try:
             text = enrich_with_attachments(text)
         except Exception as err:
             text += f"\n\n[Attachment processing failed: {err}]"
-    if len(text) > _MAX_TOOL_RESULT_CHARS:
+    if truncate and len(text) > _MAX_TOOL_RESULT_CHARS:
         text = text[:_MAX_TOOL_RESULT_CHARS] + "\n\n...[truncated]"
     return text
 
 
-def call_mcp_tool(connector: dict, tool_name: str, arguments: Optional[dict[str, Any]] = None) -> str:
+def call_mcp_tool(connector: dict, tool_name: str, arguments: Optional[dict[str, Any]] = None, truncate: bool = True) -> str:
     """Invoke a single tool on the given MCP connector record."""
     url = (connector.get("url") or "").strip()
     transport = connector.get("transport") or "streamable_http"
@@ -240,7 +240,7 @@ def call_mcp_tool(connector: dict, tool_name: str, arguments: Optional[dict[str,
             res = await session.call_tool(tool_name, args)
             return _format_tool_output(res, truncate=False)
 
-        return _finalize(connector, await _open_and_run(url, transport, eff_headers, _call, auth=auth_provider))
+        return _finalize(connector, await _open_and_run(url, transport, eff_headers, _call, auth=auth_provider), truncate=truncate)
 
     return _run_coro(_run)
 
@@ -317,15 +317,15 @@ class McpSession:
     def alive(self) -> bool:
         return not self._closed and self._dead is None and not self._main_fut.done()
 
-    def call(self, tool_name: str, arguments: Optional[dict[str, Any]] = None, timeout: float = 180.0) -> str:
+    def call(self, tool_name: str, arguments: Optional[dict[str, Any]] = None, timeout: float = 180.0, truncate: bool = True) -> str:
         """Call a tool on the open session; falls back to a one-shot connection if the session died."""
         args = arguments if isinstance(arguments, dict) else {}
         if not self.alive or self._queue is None:
-            return call_mcp_tool(self.connector, tool_name, args)
+            return call_mcp_tool(self.connector, tool_name, args, truncate=truncate)
         fut: Future = Future()
         self._inflight.add(fut)
         self._loop.call_soon_threadsafe(self._queue.put_nowait, (tool_name, args, fut))
-        return _finalize(self.connector, fut.result(timeout=timeout))
+        return _finalize(self.connector, fut.result(timeout=timeout), truncate=truncate)
 
     def close(self) -> None:
         if self._closed:
@@ -351,8 +351,8 @@ class _OneShotSession:
         self.connector = connector
         self.alive = True
 
-    def call(self, tool_name: str, arguments: Optional[dict[str, Any]] = None, timeout: float = 180.0) -> str:
-        return call_mcp_tool(self.connector, tool_name, arguments)
+    def call(self, tool_name: str, arguments: Optional[dict[str, Any]] = None, timeout: float = 180.0, truncate: bool = True) -> str:
+        return call_mcp_tool(self.connector, tool_name, arguments, truncate=truncate)
 
     def close(self) -> None:
         return None
