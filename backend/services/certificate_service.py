@@ -190,6 +190,8 @@ BACK_COLOURS = {
     "orange": "#FFD5AB", "peach": "#FFDCC8", "gold": "#F6DF9B", "yellow": "#FCEFA6", "green": "#CBEBC5", "teal": "#BDE6E0", "turquoise": "#BDE6E0",
     "sky blue": "#CFE8FB", "blue": "#C5DDF8", "brown": "#E5D0BC", "beige": "#F3E8D6", "cream": "#FBF3DF", "white": "#FFFFFF", "grey": "#E3E3E3", "gray": "#E3E3E3",
 }
+# Approved designs that already have a background in this colour, used when Canva refuses a plain colour.
+COLOUR_SCENES = {"purple": "DAHcqBhXko0:1", "violet": "DAHcqBhXko0:1", "lavender": "DAHcqBhXko0:1", "lilac": "DAHcqBhXko0:1", "green": "DAHalfdi9S0:1"}
 # Used on new certificates only when a person has already been on every picture background, so designs do not repeat.
 SPARE_COLOURS = ["lavender", "sky blue", "peach", "teal", "cream", "pink"]
 _SIZE = {"width": 1200, "height": 816}
@@ -1770,11 +1772,71 @@ def mix_scene(sess: Any, design_id: str, spec: CertSpec, scene: str, fits: bool,
                                      "user_intent": "Remove the page whose background was borrowed"})
 
 
-def _colour_ways(page_id: str, colour: str) -> list[tuple[str, dict]]:
-    """Canva's tools describe a page background differently, so each way is tried and the page is read again."""
-    return [("edit-design", {"operations": [{"type": "set_background", "page_id": page_id, "color": colour}]}),
-            ("edit-design", {"operations": [{"type": "set_background", "page_id": page_id, "background": {"color": colour}}]}),
-            ("edit-design-v2", {"code": f"return [set_background({json.dumps({'page_id': page_id, 'color': colour})})];"})]
+def _tool_schema(sess: Any, tool: str) -> dict:
+    """What Canva itself told Loomi about this tool (saved with the connector)."""
+    conn = getattr(sess, "connector", None) or getattr(sess, "_connector", None) or {}
+    return next((t.get("inputSchema") or {} for t in conn.get("cached_tools") or [] if isinstance(t, dict) and t.get("name") == tool), {})
+
+
+def background_command(schema: dict) -> tuple[str, dict, dict]:
+    """Find the edit command that sets a page background: (its name, its fields, the whole schema for $ref)."""
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack += node
+        elif isinstance(node, dict):
+            kind = (node.get("properties") or {}).get("type") if isinstance(node.get("properties"), dict) else None
+            names = [kind.get("const"), *(kind.get("enum") or [])] if isinstance(kind, dict) else []
+            name = next((n for n in names if isinstance(n, str) and "background" in n.lower() and "remove" not in n.lower()), "")
+            if name:
+                return name, node, schema
+            stack += list(node.values())
+    return "", {}, schema
+
+
+def _fill_command(node: Any, root: dict, page_id: str, colour: str, key: str = "", depth: int = 0) -> Any:
+    """Fill the fields of the background command as the schema describes them. None = leave the field out."""
+    if not isinstance(node, dict) or depth > 6:
+        return None
+    if isinstance(node.get("$ref"), str) and node["$ref"].startswith("#/"):
+        target: Any = root
+        for part in node["$ref"][2:].split("/"):
+            target = target.get(part, {}) if isinstance(target, dict) else {}
+        return _fill_command(target, root, page_id, colour, key, depth + 1)
+    if "const" in node:
+        return node["const"]
+    if node.get("enum"):
+        return next((x for x in node["enum"] if str(x).lower() in ("solid", "color", "colour")), None)
+    for word in ("anyOf", "oneOf", "allOf"):
+        for option in node.get(word) or []:
+            got = _fill_command(option, root, page_id, colour, key, depth + 1)
+            if got is not None and colour in json.dumps(got) or (got is not None and "page" in key.lower()):
+                return got
+    if isinstance(node.get("properties"), dict):
+        out = {k: _fill_command(v, root, page_id, colour, k, depth + 1) for k, v in node["properties"].items()}
+        out = {k: v for k, v in out.items() if v is not None}
+        return out if colour in json.dumps(out) else None
+    low = key.lower()
+    if "colo" in low or low in ("hex", "background", "fill"):
+        return colour
+    return page_id if "page" in low or low in ("locator_id", "element_id", "id") else None
+
+
+def _colour_ways(sess: Any, page_id: str, colour: str) -> list[tuple[str, dict]]:
+    """How to ask Canva for a page colour: first as its own tool description says, then the forms seen elsewhere."""
+    ops: list[dict] = []
+    name, node, root = background_command(_tool_schema(sess, "edit-design"))
+    if name:
+        op = _fill_command({k: v for k, v in node.items() if k == "properties"}, root, page_id, colour) or {}
+        if op:
+            ops.append({**op, "type": name})
+    solid = {"type": "solid", "color": colour}
+    for extra in ({"color": colour}, {"background": {"color": colour}}, {"background": solid}, {"background_color": colour},
+                  {"color": solid}, {"fill": solid}):
+        ops.append({"type": "set_background", "page_id": page_id, **extra})
+    code = f"return [set_background({json.dumps({'page_id': page_id, 'color': colour})})];"
+    return [*(("edit-design", {"operations": [op]}) for op in ops), ("edit-design-v2", {"code": code})]
 
 
 def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) -> None:
@@ -1795,11 +1857,13 @@ def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) 
         drop += [e for e in parts["decor"] if _box(e)[2] - _box(e)[0] >= 0.6 * w]  # wide strips belong to the old background
         if drop:
             _edit(sess, txn, [{"type": "delete_element", "locator_id": e["locator_id"]} for e in drop], pid, page_index=1)
-        for n, (tool, args) in enumerate(_colour_ways(node["id"], colour), 1):
+        refused = ""
+        for n, (tool, args) in enumerate(_colour_ways(sess, node["id"], colour), 1):
             try:
                 call(sess, tool, {"transaction_id": txn, "page_index": 1, "finalize": "keep_open", **args, "user_intent": "Set the background colour"})
             except Exception as err:
-                print(f"[cert] background colour, way {n} not accepted: {str(err)[:160]}", flush=True)
+                refused = refused or str(err)[:120]
+                print(f"[cert] background colour, way {n} not accepted: {str(err)[:300]}", flush=True)
                 continue
             after = page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=1), 1)
             back = after.get("background") or {}
@@ -1807,7 +1871,8 @@ def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) 
             if str((back.get("color") or {}).get("color") or "").upper() == colour and not (back.get("media") or {}).get("mediaId") and not left & {e["locator_id"] for e in drop}:
                 break
         else:
-            raise CanvaError(f"Canva did not accept a {name} background")
+            print(f"[cert] Canva's own description of the background command: {json.dumps(background_command(_tool_schema(sess, 'edit-design'))[1])[:1500]}", flush=True)
+            raise CanvaError(f"Canva did not accept a {name} background" + (f" ({refused})" if refused else ""))
         _commit(sess, txn, pid)
         txn = ""
     finally:
@@ -1819,8 +1884,17 @@ def make_new_design(sess: Any, design_id: str, edit_url: str, spec: CertSpec, pi
     """Try up to four scenes. If none works, the approved design is used as it is, and the reply says so."""
     spec.scene_id = ""
     if spec.back_colour:
-        colour_background(sess, design_id, spec.back_colour, pid)  # asked for exactly this colour: never answer with something else
-        spec.scene_id = f"colour:{spec.back_colour}"
+        try:
+            colour_background(sess, design_id, spec.back_colour, pid)  # asked for exactly this colour: never answer with something else
+            spec.scene_id = f"colour:{spec.back_colour}"
+        except Exception as err:  # an approved design that already has a background in this colour does it too
+            scene = COLOUR_SCENES.get(spec.back_colour, "")
+            if not scene:
+                raise
+            print(f"[cert] plain {spec.back_colour} did not work, using the background of {scene}: {err}", flush=True)
+            if scene != spec.look_id:
+                mix_scene(sess, design_id, spec, scene, True, pid)
+            spec.scene_id = scene
         return design_id, edit_url, []
     if spec.keep_scene and spec.keep_scene == spec.look_id:  # the wanted person already stands on this background
         return design_id, edit_url, []
@@ -2557,8 +2631,13 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                         raise CanvaError("this template type cannot be revised")
                     if plan["who"]:
                         changed.append(f"the person is now a {plan['who'][0]}")
-                    if plan["back"]:
+                    if plan["back"] and spec.scene_id.startswith("colour:"):
                         changed.append(f"{plan['back']} background")
+                    elif plan["back"]:  # Canva refused the plain colour: say exactly what was used instead
+                        green = plan["back"] == "green"
+                        changed.append("a green background from an approved design" if green else "a very light lilac background from an approved design")
+                        if not green:
+                            cannot.append(f"a stronger {plan['back']} background: Canva refused the plain colour (see the Loomi log)")
                     if not (plan["who"] or plan["back"]):
                         changed.append("a new background" if only_scene else "a different design")
                     w, h = out["size"]
