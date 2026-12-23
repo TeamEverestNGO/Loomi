@@ -63,60 +63,88 @@ QA_MODEL = os.getenv("CERT_QA_MODEL", "").strip()  # optional Ollama vision mode
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-# Approved Team Everest designs (all 1200x816, with website and Vision line). Nothing here is generated.
-#   match   - words in the event name or requested theme that this artwork suits
-#   general - neutral enough for any event; these take turns, least recently used first
-# To add a design: copy a line, put its Canva id and page number. To pin ONE design for a type instead, set
-# e.g. "volunteer:event": {"design_id": "D..."} in certificate_templates.json.
+# Approved Team Everest designs. Nothing here is generated. The design is chosen from the EVENT NAME:
+#   match   - words in the event title (or requested theme) that this artwork suits. The design that matches the most
+#             words is used; designs that match equally take turns.
+#   general - neutral enough for any event; used only when no design matches the event name.
+# To add a design: copy a line, put its Canva id, page number and the words from the event names it is for.
+# Any page size works. To pin ONE design for a type instead, set e.g. "volunteer:event": {"design_id": "D..."}
+# in certificate_templates.json.
 _USE_LATER = "DAGeOLtP5Ck"  # "Vol Certificate - Use later"
+_GIRLS = ["girl", "women", "woman", "she", "female", "ladies", "job readiness"]
+_SCHOOL = ["bala", "school", "learning", "classroom", "painting", "kid", "children", "autistic"]
 VOLUNTEER_POOL: list[dict] = [
-    # neutral designs
-    {"id": _USE_LATER, "page": 8, "general": True, "match": ["ai", "digital", "idea", "innovation", "coding", "bridge"]},
-    {"id": "DAHcqBhXko0", "page": 1, "general": True, "match": ["ai", "logical", "critical", "analytical", "thinking", "puzzle", "puzzles"]},
-    {"id": _USE_LATER, "page": 1, "general": True, "match": ["interview", "scholarship"]},
-    {"id": "DAHSoMPEY94", "page": 1, "general": True, "match": ["inauguration", "scholarship"]},
-    {"id": "DAHXmSDVveA", "page": 1, "general": True, "match": ["word", "reading", "language", "english", "story", "book", "books"]},
-    {"id": "DAHZeWUlHD8", "page": 1, "general": True, "match": ["helper", "appreciate", "care", "kindness", "donation"]},
-    {"id": _USE_LATER, "page": 10, "general": True, "match": ["graduation", "career", "leadership", "college"]},
-    {"id": "DAHeEMgZBXg", "page": 1, "general": True, "match": ["interview", "resume", "mentor", "mentoring"]},
-    {"id": _USE_LATER, "page": 3, "general": True, "match": ["school", "kids", "children", "word", "puzzle"]},
-    {"id": "DAHdCDZ-sp0", "page": 1, "general": True, "match": ["interview", "college", "career"]},
-    {"id": "DAHME9X6no0", "page": 1, "general": True, "match": []},
-    {"id": "DAHZwv0qCN0", "page": 1, "general": True, "match": ["analytical", "thinking", "leadership"]},
-    # themed designs, used only for matching events
-    {"id": "DAHalfdi9S0", "page": 1, "match": ["stem", "science", "solar", "lamp", "space", "trivia"]},
+    # girls and women
+    {"id": _USE_LATER, "page": 61, "match": _GIRLS},                                   # pink, young woman
+    {"id": _USE_LATER, "page": 62, "match": _GIRLS},                                   # pink, young woman in pink
+    {"id": "DAHcXIJrbAo", "page": 1, "match": [*_GIRLS, "mock interview"]},            # She Builds
+    {"id": "DAHM6Zws-ys", "page": 1, "match": ["unstoppable she", "unstoppable"]},     # girl with the Unstoppable She card
+    # schools and children
+    {"id": "DAHTk09ZvVQ", "page": 1, "match": _SCHOOL},                                # crayons and stickers
+    {"id": _USE_LATER, "page": 3, "general": True, "match": [*_SCHOOL, "word", "puzzle"]},
+    {"id": "DAHcpfShzd4", "page": 1, "match": [*_SCHOOL, "corporate"]},                # schoolgirl in uniform
+    # kits, lamps, festivals
+    {"id": "DAHPiwZAgB4", "page": 1, "match": ["kit", "stationery", "school supplies"]},
+    {"id": "DAHPcETLR2c", "page": 1, "match": ["kit", "stationery", "school bag"]},
+    {"id": "DAHLaE7lFIg", "page": 1, "match": ["solar", "lamp", "lantern"]},           # girl holding a solar lamp
+    {"id": "DAHHevHvH8I", "page": 1, "match": ["christmas", "santa", "xmas", "wish", "winter"]},  # girl with a snowman card
+    {"id": "DAHSvJh780o", "page": 1, "match": ["christmas", "santa", "xmas", "wish", "gift card", "greeting card", "festive", "new year"]},
+    {"id": "DAHZwBL9Xug", "page": 1, "match": ["diwali", "diya", "deepavali", "gift packing", "gift distribution"]},
+    # cleaning, nature, recycling
+    {"id": "DAHLsfW3-E8", "page": 1, "match": ["lake", "river", "pond", "cleanup", "clean up", "cleaning"]},
+    {"id": "DAHYhru7RVc", "page": 1, "match": ["trek", "plog", "plogging", "hike", "cleanup", "clean up", "cleaning"]},
+    {"id": "DAHTMM0lhes", "page": 1, "match": ["beach", "coastal", "ocean", "cleanup", "clean up"]},
+    {"id": "DAHYboOxw84", "page": 1, "match": ["beach", "coastal", "ocean", "cleanup", "clean up"]},
+    {"id": _USE_LATER, "page": 4, "match": ["beach", "coastal", "ocean", "cleanup", "clean up"]},
+    {"id": "DAHT2LIaBS0", "page": 1, "match": ["beach", "coastal", "ocean", "cleanup", "clean up"]},
+    {"id": "DAHbdCW5vKE", "page": 1, "match": ["tree plantation", "plantation", "sapling", "tree planting"]},
+    {"id": _USE_LATER, "page": 6, "match": ["upcycle", "bottle", "plant", "planter", "garden"]},
+    {"id": "DAHYbabJRAQ", "page": 1, "match": ["compost", "composting"]},
+    {"id": "DAHdCkXoNTY", "page": 1, "match": ["recycling", "recycle", "waste", "upcycle"]},
+    {"id": "DAHc1FgPKwA", "page": 1, "match": ["recycling", "recycle", "waste"]},
+    {"id": "DAHXICDeNIE", "page": 1, "match": ["bird", "animal", "nature"]},
+    {"id": _USE_LATER, "page": 2, "match": ["bird"]},
+    {"id": "DAHTeAT1Vj4", "page": 1, "match": ["old age", "elderly", "elder", "senior"]},
+    {"id": _USE_LATER, "page": 5, "match": ["old age", "elderly", "elder", "senior"]},
+    # things people make
     {"id": "DAHeC5g6eBk", "page": 1, "match": ["cloth", "sewing", "stitch", "tailor", "fabric", "textile"]},
     {"id": "DAHdy4mbmAw", "page": 1, "match": ["cloth", "sewing", "stitch", "tailor", "fabric", "textile"]},
     {"id": "DAHZ87MtEdM", "page": 1, "match": ["paper", "craft", "origami"]},
     {"id": "DAHeVjC2FvQ", "page": 2, "match": ["calendar", "diary", "planner"]},
     {"id": "DAHeVjC2FvQ", "page": 3, "match": ["calendar", "diary", "planner"]},
-    {"id": "DAHXIrOCsvQ", "page": 1, "match": ["notebook", "notebooks", "stationery"]},
-    {"id": "DAHTMPB389I", "page": 1, "match": ["bookmark", "bookmarks"]},
-    {"id": "DAHdCkXoNTY", "page": 1, "match": ["recycling", "recycle", "waste", "upcycle"]},
-    {"id": "DAHc1FgPKwA", "page": 1, "match": ["recycling", "recycle", "waste", "compost"]},
-    {"id": _USE_LATER, "page": 6, "match": ["upcycle", "bottle", "plant", "plants", "planter", "garden"]},
-    {"id": "DAHXICDeNIE", "page": 1, "match": ["bird", "birds", "animal", "animals", "nature", "tree", "trees"]},
-    {"id": "DAHTeAT1Vj4", "page": 1, "match": ["old age", "elderly", "elders", "senior", "seniors"]},
-    {"id": _USE_LATER, "page": 5, "match": ["old age", "elderly", "elders", "senior", "seniors"]},
-    {"id": "DAHTMM0lhes", "page": 1, "match": ["beach", "coastal", "ocean"]},
-    {"id": "DAHYboOxw84", "page": 1, "match": ["beach", "coastal", "ocean"]},
-    {"id": "DAHUsLolpMs", "page": 1, "match": ["game", "games", "board"]},
-    {"id": "DAHcdGza-10", "page": 1, "match": ["popsicle", "science puzzles"]},
+    {"id": "DAHXIrOCsvQ", "page": 1, "match": ["notebook"]},
+    {"id": "DAHTMPB389I", "page": 1, "match": ["bookmark"]},
+    {"id": "DAHUsLolpMs", "page": 1, "match": ["game", "board"]},
+    {"id": "DAHcdGza-10", "page": 1, "match": ["popsicle", "science puzzle"]},
     {"id": _USE_LATER, "page": 7, "match": ["tangram"]},
     {"id": _USE_LATER, "page": 9, "match": ["kaleidoscope"]},
-    {"id": "DAHbKnEp3qw", "page": 1, "match": ["toy", "toys", "teddy", "doll"]},
-    {"id": "DAHZwBL9Xug", "page": 1, "match": ["diwali", "festival", "gift"]},
+    {"id": "DAHbKnEp3qw", "page": 1, "match": ["toy", "teddy", "doll"]},
+    # skills, science, AI
+    {"id": "DAHYhbsJ50o", "page": 1, "match": ["ai", "flashcard", "digital"]},   # AI question cards
+    {"id": _USE_LATER, "page": 8, "general": True, "match": ["ai", "digital", "idea", "innovation", "coding", "bridge"]},
+    {"id": "DAHalfdi9S0", "page": 1, "match": ["stem", "science", "space", "trivia", "quiz"]},
+    {"id": "DAHcqBhXko0", "page": 1, "general": True, "match": ["logical", "critical", "analytical", "thinking", "puzzle"]},
+    {"id": "DAHZwv0qCN0", "page": 1, "general": True, "match": ["analytical", "thinking", "leadership"]},
+    {"id": "DAHXmSDVveA", "page": 1, "general": True, "match": ["word", "reading", "language", "english", "story", "book"]},
+    {"id": _USE_LATER, "page": 10, "general": True, "match": ["graduation", "career", "leadership", "college", "change the future"]},
+    {"id": _USE_LATER, "page": 1, "general": True, "match": ["interview", "scholarship"]},
+    {"id": "DAHeEMgZBXg", "page": 1, "general": True, "match": ["interview", "resume", "mentor", "mentoring"]},
+    {"id": "DAHdCDZ-sp0", "page": 1, "general": True, "match": ["interview", "college", "career"]},
+    {"id": "DAHSoMPEY94", "page": 1, "general": True, "match": ["inauguration", "scholarship"]},
+    {"id": "DAHZeWUlHD8", "page": 1, "general": True, "match": ["helper", "appreciate", "care", "kindness", "donation"]},
+    {"id": "DAHME9X6no0", "page": 1, "general": True, "match": []},
 ]
 STUDENT_POOL: list[dict] = [
+    {"id": "DAHZYW7MfuE", "page": 1, "general": True, "match": [*_GIRLS, "bridge"]},
+    {"id": "DAHcX3EUxpc", "page": 1, "match": [*_GIRLS, "mock interview"]},            # She Builds
+    {"id": "DAHdONLRMwE", "page": 3, "general": True, "match": _GIRLS},
+    {"id": "DAHdONLRMwE", "page": 2, "general": True, "match": _GIRLS},
     {"id": "DAHZ2wZyjXc", "page": 1, "general": True, "match": ["ai", "analytical", "digital", "coding"]},
-    {"id": "DAHdrWIG9Vc", "page": 1, "general": True, "match": ["critical", "thinking", "logical"]},
+    {"id": "DAHdrWIG9Vc", "page": 1, "general": True, "match": ["ai", "digital", "critical", "thinking", "logical"]},
     {"id": "DAHVocC9OXo", "page": 1, "general": True, "match": ["communication", "english"]},
-    {"id": "DAHZYW7MfuE", "page": 1, "general": True, "match": ["bridge"]},
     {"id": "DAHdONLRMwE", "page": 1, "general": True, "match": []},
     {"id": "DAHVoAFFhfk", "page": 1, "general": True, "match": ["communication"]},
-    {"id": "DAHdONLRMwE", "page": 2, "general": True, "match": []},
     {"id": "DAHa27RNquA", "page": 1, "general": True, "match": ["analytical"]},
-    {"id": "DAHdONLRMwE", "page": 3, "general": True, "match": []},
     {"id": "DAHZeOLiphM", "page": 1, "general": True, "match": ["leadership"]},
 ]
 _SIZE = {"width": 1200, "height": 816}
@@ -162,6 +190,7 @@ class CertSpec:
     target_folder_id: str = ""   # Canva folder ID to move newly created designs into
     look_id: str = ""            # "design:page" chosen for this certificate; fixed once chosen
     avoid_look: str = ""         # the reviewer did not want this design again
+    topic: str = ""              # words that describe the event when its name matches no design
     reads_name_box: bool = False  # the caller places the recipient name from the returned "Name box"
 
     @classmethod
@@ -231,31 +260,65 @@ def look_key(item: dict) -> str:
     return f"{item['id']}:{item['page']}"
 
 
+def matched_words(item: dict, text: str) -> set[str]:
+    """Which of the design's words are in this text ("lamp" also finds "Lamps")."""
+    found = (re.search(rf"\b{re.escape(w)}(?:s|es)?\b", text, re.I) for w in item.get("match") or [])
+    return {m.group(0).lower() for m in found if m}
+
+
+def event_words(spec: CertSpec) -> str:
+    """The part of the event title that says what the event is: no ID, partner company or city."""
+    title = re.sub(r"\([^)]*\).*$", "", spec.event_title or "")
+    return f"{spec.work_name} | {title} | {spec.topic}"
+
+
 def rank_looks(pool: list[dict], spec: CertSpec, used: dict[str, float]) -> list[dict]:
-    """Order the approved designs for this event. A design never used comes first, then the least recently used.
+    """Best design for this event first: a requested theme, then the event name, then a neutral design.
 
-    Matching artwork wins, unless it was one of the last few designs used: then a neutral design takes the turn,
-    so two events in a row (batch 37, batch 38) never look the same.
+    A design that fits the event always wins over one that does not, even when it was used a moment ago.
+    Designs that fit equally well take turns, least recently used first.
     """
-    def hits(item: dict, text: str) -> int:
-        return sum(1 for w in item.get("match") or [] if re.search(rf"\b{re.escape(w)}\b", text.lower()))
+    def best(items: list[dict], text: str) -> list[dict]:
+        scored = [(len(matched_words(i, text)), i) for i in items]
+        return [i for n, i in sorted((x for x in scored if x[0]), key=lambda x: (-x[0], used.get(look_key(x[1]), 0.0)))]
 
-    def by_turn(items: list[dict]) -> list[dict]:
-        return sorted(items, key=lambda i: used.get(look_key(i), 0.0))  # stable: list order breaks ties
-
-    asked = by_turn([i for i in pool if spec.theme and hits(i, spec.theme)])
-    fitting = by_turn([i for i in pool if hits(i, spec.work_name)])
-    general = by_turn([i for i in pool if i.get("general")])
-    recent = set(sorted(used, key=used.get, reverse=True)[:5])
-    fresh_fit = sorted((i for i in fitting if look_key(i) not in used),
-                       key=lambda i: (-hits(i, spec.work_name), bool(i.get("general"))))  # closest artwork first
-    rested_fit = [i for i in fitting if look_key(i) in used and look_key(i) not in recent]
-    never_general = [i for i in general if look_key(i) not in used]
+    general = sorted((i for i in pool if i.get("general")), key=lambda i: used.get(look_key(i), 0.0))
     out: list[dict] = []
-    for item in [*asked, *fresh_fit, *never_general, *rested_fit, *general, *fitting]:
+    for item in [*(best(pool, spec.theme) if spec.theme else []), *best(pool, event_words(spec)), *general]:
         if item not in out:
             out.append(item)
     return out
+
+
+TOPIC_SYSTEM = """You choose the artwork for a volunteering certificate from the event name. Return JSON only.
+From this list, pick up to 3 words that clearly describe what the event is about: {words}
+Return an empty list when none of them clearly fits. Never pick a word only because it is close or general."""
+
+
+def find_topic(cfg: dict, spec: CertSpec) -> tuple[str, int, int]:
+    """When no design has a word from the event name, let the small model translate the name into words we do have."""
+    pool = STUDENT_POOL if spec.cert_type == "student" else VOLUNTEER_POOL
+    if spec.theme or any(matched_words(i, event_words(spec)) for i in pool):
+        return "", 0, 0
+    words = sorted({w for i in pool for w in i.get("match") or []})
+    schema = {"type": "object", "required": ["topics"],
+              "properties": {"topics": {"type": "array", "items": {"type": "string", "enum": words}}}}
+    try:
+        data, i_t, o_t = _llm_json(cfg, TOPIC_SYSTEM.format(words=", ".join(words)),
+                                   [{"role": "user", "content": f"Event name: {event_words(spec).strip(' |')}"}], schema)
+        picked = data.get("topics") if isinstance(data, dict) else None
+        return ", ".join([w for w in picked if w in words][:3]) if isinstance(picked, list) else "", i_t, o_t
+    except Exception as err:  # the artwork is a nicety: a model problem must not stop the certificate
+        print(f"[cert] could not work out a topic: {err}", flush=True)
+        return "", 0, 0
+
+
+def look_reason(spec: CertSpec) -> str:
+    item = next((i for i in VOLUNTEER_POOL + STUDENT_POOL if look_key(i) == spec.look_id), None)
+    if not item:
+        return ""
+    words = sorted(matched_words(item, f"{spec.theme} | {event_words(spec)}"))
+    return f"chosen for: {', '.join(words)}" if words else "neutral, because no approved design matches this event name"
 
 
 def _apply_look(entry: dict, spec: CertSpec) -> dict:
@@ -332,7 +395,7 @@ EVENT_TITLE_RE = re.compile(
 )
 
 
-KEEP_SUFFIX_RE = re.compile(r"^she builds$", re.I)  # suffixes that are part of the programme's name
+KEEP_SUFFIX_RE = re.compile(r"^(she builds|school transformation)$", re.I)  # suffixes that are part of the programme's name
 
 
 def printed_work_name(work: str) -> str:
@@ -817,14 +880,27 @@ def name_fit_ops(name_el: El, body_el: Optional[El], name: str, base_font: float
     return ops
 
 
-def name_box(roles: dict[str, El]) -> dict:
-    """Where an overlay should draw the recipient name: centred on the text column of this template."""
+def page_size(data: Any, page: int = 1) -> tuple[float, float]:
+    """Size of the opened page, from read-design. TE designs are 1200x816, a few are 1056x816 or 1125x812."""
+    pages = data.get("page_metadata") if isinstance(data, dict) else None
+    hit = next((p for p in pages or [] if isinstance(p, dict) and int(p.get("index") or p.get("page_number") or 1) == page), None)
+    dims = (hit or {}).get("dimensions") or {}
+    w, h = dims.get("width"), dims.get("height")
+    return (float(w), float(h)) if w and h else (1200.0, 816.0)
+
+
+def name_box(roles: dict[str, El], size: tuple[float, float] = (1200.0, 816.0)) -> dict:
+    """Where an overlay should draw the recipient name: centred on the text column of this template.
+
+    Always given for a 1200x816 page, whatever the design's own size, because that is what TE-Certificate scales from.
+    """
     n, b = roles.get("name"), roles.get("body")
     if not n or not n.width:
         return {}
     col = b if b and b.width else n
-    return {"left": round(col.left), "top": round(n.top), "width": round(col.width), "height": round(n.height),
-            "center_x": round(n.left + n.width / 2), "align": "center",
+    sx, sy = 1200 / size[0], 816 / size[1]
+    return {"left": round(col.left * sx), "top": round(n.top * sy), "width": round(col.width * sx), "height": round(n.height * sy),
+            "center_x": round((n.left + n.width / 2) * sx), "align": "center",
             "font_size": round(n.font_size, 1), "color": n.color or "#000000"}
 
 
@@ -1391,15 +1467,18 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
             entry = {k: v for k, v in entry.items() if k not in ("name_hint", "name_locator_id")}
         target_page = 1
     txn, els, _, read_data = _open_transaction(sess, design_id, pid, page_index=target_page)
+    size = page_size(read_data, target_page)
+    entry = {**entry, "width": size[0], "height": size[1]}
     name_loc = "PBg9BY0L1NTSkr49-LBxdrGk9znvRVLjf" if spec.target_design_id else entry.get("name_locator_id", "")
     roles = assign_roles(els, "" if spec.target_design_id else entry.get("name_hint", ""), name_loc)
+    footer = "" if roles.get("vision") and roles.get("website") else " (this design has no website or Vision line; add it in Canva)"
     text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
     notes += apply_edits(sess, txn, text_ops, plan_theme_ops(spec, roles), pid, page_index=target_page)
     done = finish_draft(sess, design_id, txn, roles, spec, entry, name, target_page, pid)
     edit_url = _edit_url(read_data) or edit_url
     return {"design_id": design_id, "transaction_id": txn, "preview_url": done["preview_url"], "design_url": edit_url,
             "template_key": tpl_key, "page": target_page, "target_design_id": spec.target_design_id,
-            "name_box": name_box(roles), "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
+            "name_box": name_box(roles, size), "size": list(size), "look": look_reason(spec) + footer, "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
             "notes": notes + done["qa_notes"], "autofill": False}
 
 
@@ -1434,8 +1513,10 @@ def revise_preview(sess: Any, job: dict, spec: CertSpec, pid: Optional[str]) -> 
     text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name), base_font)
     theme_ops = plan_theme_ops(spec, roles) if spec.theme != old.theme else []
     notes += apply_edits(sess, job["transaction_id"], text_ops, theme_ops, pid, page_index=page)
+    if job.get("size"):
+        entry = {**entry, "width": job["size"][0], "height": job["size"][1]}
     done = finish_draft(sess, job["design_id"], job["transaction_id"], roles, spec, entry, name, page, pid)
-    kept = ("design_id", "transaction_id", "design_url", "template_key", "page", "target_design_id", "name_box", "name_locator", "name_font")
+    kept = ("design_id", "transaction_id", "design_url", "template_key", "page", "target_design_id", "name_box", "name_locator", "name_font", "size", "look")
     return {**{k: job.get(k) for k in kept}, "preview_url": done["preview_url"], "problems": done["problems"],
             "notes": notes + done["qa_notes"], "autofill": False}
 
@@ -1470,6 +1551,11 @@ def _move_to_folder(sess: Any, design_id: str, folder_id: str, pid: Optional[str
 
 
 PNG_EXPORT_SIZE = (3600, 2448)  # 3x the 1200x816 page, so printed text and the logo stay sharp
+
+
+def export_size(size: Any) -> dict:
+    """3x the design's own size, so a 1056x816 design is not stretched."""
+    return {"width": round(size[0] * 3), "height": round(size[1] * 3)} if size else {}
 
 
 def _export(
@@ -1524,7 +1610,7 @@ def _make_for_name(connector: dict, source_id: str, source_name: str, spec: Cert
         _commit(sess, txn, None)
         if not spec.target_design_id and spec.target_folder_id:
             _move_to_folder(sess, new_id, spec.target_folder_id, None)
-        urls = _export(sess, new_id, spec.output_format, None)
+        urls = _export(sess, new_id, spec.output_format, None, **export_size(page_size(data)))
         return {"name": name, "design_id": new_id, "design_url": edit_url or _edit_url(data), "downloads": urls}
 
 
@@ -1621,10 +1707,7 @@ def _saved_roles(els: list[El], name_loc: str) -> dict[str, El]:
     return roles
 
 
-PAGE_W = 1200.0
-
-
-def _style_ops(el: El, st: dict, share: float) -> list[dict]:
+def _style_ops(el: El, st: dict, share: float, page_w: float = 1200.0) -> list[dict]:
     ops: list[dict] = []
     if st["size"] and el.font_size:
         ops.append({"type": "format_text", "locator_id": el.locator_id,
@@ -1632,8 +1715,8 @@ def _style_ops(el: El, st: dict, share: float) -> list[dict]:
     left, wider = el.left, 0.0
     if ops and st["size"] > 100 and st["part"] not in ("body", "name") and el.width:
         # one-line texts fill their box, so give the bigger text a wider box around the same centre
-        wider = round(min(PAGE_W - 40, max(el.width, el.width * (1 + (st["size"] / 100 - 1) * share))), 1)
-        left = max(20.0, min(el.left - (wider - el.width) / 2, PAGE_W - 20 - wider))
+        wider = round(min(page_w - 40, max(el.width, el.width * (1 + (st["size"] / 100 - 1) * share))), 1)
+        left = max(20.0, min(el.left - (wider - el.width) / 2, page_w - 20 - wider))
         ops.insert(0, {"type": "resize_element", "locator_id": el.locator_id, "width": wider})
     if wider or st["right"] or st["down"]:
         ops.append({"type": "position_element", "locator_id": el.locator_id,
@@ -1674,7 +1757,7 @@ def _apply_styles(sess: Any, design_id: str, txn: str, page: int, roles: dict[st
             continue
         before = set(layout_problems(_with_blank(roles), w, h))
         for share in (1.0, 0.66, 0.33):
-            _edit(sess, txn, _style_ops(el, st, share), pid, page_index=page)
+            _edit(sess, txn, _style_ops(el, st, share, w), pid, page_index=page)
             now = read()
             if not set(layout_problems(_with_blank(now), w, h)) - before:
                 roles = now
@@ -1761,7 +1844,6 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
         with mcp_session(connector) as sess:
             try:
                 _, entry = pick_template(spec)
-                w, h = float(entry.get("width") or 1200), float(entry.get("height") or 816)
                 if plan["new_design"]:
                     spec.theme, spec.variant, spec.avoid_look, spec.look_id = plan["theme"], 0, old.look_id or "-", ""
                     out = build_preview(sess, spec, name, progress_id)
@@ -1769,15 +1851,18 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                     if not txn:
                         raise CanvaError("this template type cannot be revised")
                     changed.append("a different approved design")
+                    w, h = out["size"]
                     roles = _saved_roles(collect_elements(_read_txn(sess, out["design_id"], txn, ["design_content"], page_index=out["page"]))[0],
                                          out.get("name_locator") or "")
                 else:
                     txn, els, _, raw = _open_transaction(sess, design_id, progress_id, page_index=page)
+                    w, h = page_size(raw, page)
+                    entry = {**entry, "width": w, "height": h}
                     roles = _saved_roles(els, str(job.get("name_locator") or "") if same_job else "")
                     text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
                     apply_edits(sess, txn, text_ops, [], progress_id, page_index=page)
                     fin = finish_draft(sess, design_id, txn, roles, spec, entry, name, page, progress_id)
-                    out = {**(job if same_job else {}), "design_id": design_id, "page": page, "problems": fin["problems"],
+                    out = {**(job if same_job else {}), "design_id": design_id, "page": page, "size": [w, h], "problems": fin["problems"],
                            "design_url": _edit_url(raw) or str(job.get("design_url") or "") or f"https://www.canva.com/design/{design_id}/edit",
                            "target_design_id": spec.target_design_id}
                     notes += fin["qa_notes"]
@@ -1797,13 +1882,13 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
             if plan["new_design"] and not spec.target_design_id and spec.target_folder_id:
                 note = _move_to_folder(sess, out["design_id"], spec.target_folder_id, progress_id)
                 notes += [note] if note else []
-            downloads = _export(sess, out["design_id"], spec.output_format, progress_id,
+            downloads = _export(sess, out["design_id"], spec.output_format, progress_id, **export_size(out["size"]),
                                 pages=[int(out["page"])] if spec.target_design_id else None)
     except Exception as err:
         print(f"[cert] revision failed: {err}", flush=True)
         return stop(f"{str(err)[:300]}")
 
-    box = name_box(roles)
+    box = name_box(roles, tuple(out["size"]))
     spec.avoid_look = ""
     STORE.put(job_key, {**out, "status": "done", "spec": asdict(spec), "raw": asdict(spec), "connector_id": connector.get("id"),
                         "transaction_id": "", "name_box": box, "name_locator": roles["name"].locator_id if roles.get("name") else ""})
@@ -1857,6 +1942,8 @@ def _preview_reply(spec: CertSpec, out: dict) -> str:
     ]
     if out.get("preview_url"):
         lines.append(f"- [Open preview image]({out['preview_url']})")
+    if out.get("look"):
+        lines.append(f"- Design {out['look']}")
     for n in out.get("notes") or []:
         lines.append(f"- Note: {n}")
     for p in out.get("problems") or []:
@@ -1929,6 +2016,8 @@ def handle_message(
             else:
                 if status == "preview" and job.get("transaction_id"):
                     _cancel_txn(sess, job["transaction_id"])  # a new request replaces the old draft
+                spec.topic, a, b = find_topic(cfg, spec)
+                i_t, o_t = i_t + a, o_t + b
                 out = build_preview(sess, spec, spec.names[0] if spec.names else " ", progress_id)
     except Exception as err:
         print(f"[cert] preview failed: {err}", flush=True)
@@ -1943,6 +2032,7 @@ def handle_message(
     if spec.cert_type == "volunteer" and not raw.word and spec.mode != "in_person":
         out["notes"] = (out.get("notes") or []) + [f"The word “{spec.word}” was chosen from the event name. Please check it."]
     STORE.put(job_key, {"status": "preview", "spec": asdict(spec), "raw": asdict(raw), "connector_id": connector.get("id"), **out})
+    print(f"[cert] design for “{spec.work_name}”: {spec.look_id} ({out.get('look') or 'fixed'})", flush=True)
     print(f"[cert] preview {out.get('design_id')} in {time.time() - t0:.1f}s", flush=True)
     auto_commit = bool(re.search(r'\bfinalize\s*=\s*["\']?commit\b|\bcommit\s+(?:the\s+edits\s+)?immediately\b', message, re.I))
     if auto_commit and out.get("problems"):
@@ -2003,6 +2093,7 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
                 spec.output_format,
                 progress_id,
                 pages=export_pages,
+                **export_size(job.get("size")),
             )
     except Exception as err:
         return CertResult(f"Saving failed: {str(err)[:300]}. The draft is still open; reply **yes** to retry.", status="error")
@@ -2037,6 +2128,8 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
     if job.get("name_box") and (job.get("target_design_id") or spec.reads_name_box):
         lines.append(f"\nCanva design: {job['design_id']}, page {int(job.get('page') or 1)}")
         lines.append(f"\nName box: {json.dumps({**job['name_box'], 'blank': not first.strip()})}")
+    if job.get("look"):
+        lines.append(f"\nDesign {job['look']}")
     for n in notes:
         lines.append(f"\nNote: {n}")
     srcs = [_source(connector, "Certificate saved", design_title(spec, r["name"]),
