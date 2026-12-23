@@ -2105,10 +2105,21 @@ VISION_RE = re.compile(r"\b(?:change|replace|update|edit|make|correct|rewrite|se
 NOT_WORDING = re.compile(r"\b(fonts?|colou?rs?|size|bigger|larger|smaller|bold|italic|left|right|up|down|" + "|".join(FONTS) + r")\b", re.I)
 
 
+# One request can hold several wishes: "change X and make Y, but do not change Z". Cut only where a new wish starts.
+WISH_CUT = re.compile(r"\s*(?:[\n.;]+|,|\bbut\b|\band\b|\balso\b|\bthen\b)\s*(?:(?:and|but|also|then|please|only|just)\s+)*"
+                      r"(?=(?:change|make|use|set|replace|move|update|add|remove|keep|leave|put|show|do\s*n[o'’]?t|dont|never|(?:the\s+)?(?:background|person|font)\b[^,.;\n]*\b(?:should|must|to|in|same))\b)", re.I)
+NOT_WANTED = re.compile(r"\b(?:do\s*n[o'’]?t|dont|never)\b|^\s*(?:only\s+|just\s+)?(?:keep|leave)\b|\b(?:stay|remain)s?\b|\bno\s+change", re.I)
+
+
+def wishes(feedback: str) -> str:
+    """The request without what must stay as it is ("do not change the background", "keep the same person")."""
+    return "\n".join(w for w in WISH_CUT.split(feedback) if w.strip() and not NOT_WANTED.search(w))
+
+
 def asked_fonts(feedback: str) -> dict[str, str]:
     """"Change the font to Verdana" -> every text part; "title font Georgia" -> only the title."""
     out: dict[str, str] = {}
-    for line in re.split(r"[\n.;]+", feedback):
+    for line in re.split(r"[\n.;]+", wishes(feedback)):
         name = next((f for f in FONTS if re.search(rf"\b{f}\b", line, re.I)), "")
         if name and (re.search(r"\b(fonts?|typeface|typography|text|letters?|style)\b", line, re.I) or len(line.split()) <= 6):
             named = [p for p, rx in PART_WORDS.items() if re.search(rf"\b(?:{rx})\b", line, re.I)]
@@ -2118,7 +2129,7 @@ def asked_fonts(feedback: str) -> dict[str, str]:
 
 def asked_vision(feedback: str, from_model: str = "") -> str:
     """The new Vision wording, in the reviewer's own words. A wording the model made up is not accepted."""
-    hit = VISION_RE.search(feedback)
+    hit = VISION_RE.search(wishes(feedback))
     text = hit.group("text") if hit and not NOT_WORDING.search(hit.group("text")) else ""
     if not text and from_model and _norm(from_model) in _norm(feedback):
         text = from_model
@@ -2259,7 +2270,7 @@ def plan_changes(cfg: dict, feedback: str, body: str) -> tuple[dict, int, int]:
     cannot = [c for c in cannot if not any(h in _norm(c) for h in handled)]
     if not fonts and re.search(r"\bfonts?\s+(?:to|as|into)\s+(?!be\b)\w+", feedback, re.I) and not styles:
         cannot = [c for c in cannot if "font" not in c.lower()] + [f"the font: I can use {', '.join(FONTS)}"]
-    who, (back, back_problem) = asked_person(feedback), asked_background(feedback)
+    who, (back, back_problem) = asked_person(wishes(feedback)), asked_background(wishes(feedback))
     if back_problem:
         cannot = [c for c in cannot if not BACK_RE.search(c)] + [back_problem]
     if who or back:  # read from the reviewer's own words, so what the model guessed about them is dropped
@@ -2530,9 +2541,9 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                 _, entry = pick_template(spec)
                 if plan["new_design"]:
                     spec.theme, spec.variant, spec.avoid_look, spec.look_id = plan["theme"], 0, old.look_id or "-", ""
-                    about_back = bool(plan["back"] or SCENE_ONLY_RE.search(feedback))
+                    about_back = bool(plan["back"] or SCENE_ONLY_RE.search(wishes(feedback)))
                     only_scene = bool(old.look_id and (MIX_DESIGNS or plan["back"]) and not spec.target_design_id and about_back
-                                      and not plan["who"] and (plan["back"] or not PERSON_RE.search(feedback)))
+                                      and not plan["who"] and (plan["back"] or not PERSON_RE.search(wishes(feedback))))
                     spec.who = plan["who"] or old.who
                     spec.back_colour = plan["back"] or ("" if about_back else old.back_colour or (old.scene_id[7:] if old.scene_id.startswith("colour:") else ""))
                     spec.keep_scene = "" if about_back else old.scene_id  # only the person changes: the background stays
