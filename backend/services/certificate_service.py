@@ -214,6 +214,11 @@ class CertSpec:
     avoid_look: str = ""         # the reviewer did not want this design again
     scene_id: str = ""           # "design:page" whose background and decorations are behind the person
     keep_look: str = ""          # the reviewer wants only another background: keep this person
+    vision: str = ""             # Vision wording a reviewer asked for; empty = the standard line
+    fonts: dict = field(default_factory=dict)  # text part -> font name a reviewer asked for
+    program: str = ""            # program name and type from the Volunteering Menu; helps to choose the design, never printed
+    about: str = ""              # program description from the Volunteering Menu; same use
+    about_note: str = ""         # what was read from the description, shown in the reply
     topic: str = ""              # words that describe the event when its name matches no design
     reads_name_box: bool = False  # the caller places the recipient name from the returned "Name box"
 
@@ -255,6 +260,7 @@ class El:
     page_id: str = ""
     font_size: float = 0.0
     color: str = ""
+    font_ref: str = ""
 
 
 # ======================================================================= templates
@@ -293,11 +299,21 @@ def matched_words(item: dict, text: str) -> set[str]:
 def event_words(spec: CertSpec) -> str:
     """The part of the event title that says what the event is: no ID, partner company or city."""
     title = re.sub(r"\([^)]*\).*$", "", spec.event_title or "")
-    return f"{spec.work_name} | {title} | {spec.topic}"
+    return f"{spec.work_name} | {title}"
+
+
+def all_words(spec: CertSpec) -> str:
+    """Everything known about the event: its name, the program's name and the topics read from the program description."""
+    return f"{event_words(spec)} | {spec.program} | {spec.topic}"
+
+
+def fit(item: dict, spec: CertSpec) -> tuple[int, int, int]:
+    """How well a design suits the event. The event name counts first, then the program's name, then its description."""
+    return tuple(len(matched_words(item, t)) for t in (event_words(spec), spec.program, spec.topic))
 
 
 def rank_looks(pool: list[dict], spec: CertSpec, used: dict[str, float]) -> list[dict]:
-    """Best design for this event first: a requested theme, then the event name, then a neutral design.
+    """Best design for this event first: a requested theme, then the event and its program, then a neutral design.
 
     A design that fits the event always wins over one that does not, even when it was used a moment ago.
     Designs that fit equally well take turns, least recently used first.
@@ -306,34 +322,47 @@ def rank_looks(pool: list[dict], spec: CertSpec, used: dict[str, float]) -> list
         scored = [(len(matched_words(i, text)), i) for i in items]
         return [i for n, i in sorted((x for x in scored if x[0]), key=lambda x: (-x[0], used.get(look_key(x[1]), 0.0)))]
 
+    def fitting() -> list[dict]:
+        scored = [(fit(i, spec), i) for i in pool]
+        return [i for f, i in sorted((x for x in scored if any(x[0])), key=lambda x: (*(-n for n in x[0]), used.get(look_key(x[1]), 0.0)))]
+
     general = sorted((i for i in pool if i.get("general")), key=lambda i: used.get(look_key(i), 0.0))
     out: list[dict] = []
-    for item in [*(best(pool, spec.theme) if spec.theme else []), *best(pool, event_words(spec)), *general]:
+    for item in [*(best(pool, spec.theme) if spec.theme else []), *fitting(), *general]:
         if item not in out:
             out.append(item)
     return out
 
 
-TOPIC_SYSTEM = """You choose the artwork for a volunteering certificate from the event name. Return JSON only.
+TOPIC_SYSTEM = """You choose the artwork for a volunteering certificate from the event name and, when given, what the program is about. Return JSON only.
 From this list, pick up to 3 words that clearly describe what the event is about: {words}
 Return an empty list when none of them clearly fits. Never pick a word only because it is close or general."""
 
 
 def find_topic(cfg: dict, spec: CertSpec) -> tuple[str, int, int]:
-    """When no design has a word from the event name, let the small model translate the name into words we do have."""
+    """Let the small model turn the program description into words our designs have. Read for every event that has one;
+    without a description the model is asked only when no design matches the event name or the program's name."""
     pool = STUDENT_POOL if spec.cert_type == "student" else VOLUNTEER_POOL
-    if spec.theme or any(matched_words(i, event_words(spec)) for i in pool):
+    spec.about_note = ""
+    named = any(matched_words(i, f"{event_words(spec)} | {spec.program}") for i in pool)
+    if spec.theme or (named and not spec.about):
         return "", 0, 0
-    words = sorted({w for i in pool for w in i.get("match") or []})
+    words = sorted({w for i in pool + VOLUNTEER_POOL for w in i.get("match") or []})  # backgrounds come from the volunteer designs
+    about = f"\nWhat the program is about: {spec.about}" if spec.about else ""
     schema = {"type": "object", "required": ["topics"],
               "properties": {"topics": {"type": "array", "items": {"type": "string", "enum": words}}}}
     try:
         data, i_t, o_t = _llm_json(cfg, TOPIC_SYSTEM.format(words=", ".join(words)),
-                                   [{"role": "user", "content": f"Event name: {event_words(spec).strip(' |')}"}], schema)
+                                   [{"role": "user", "content": f"Event name: {event_words(spec).strip(' |')}{about}"}], schema)
         picked = data.get("topics") if isinstance(data, dict) else None
-        return ", ".join([w for w in picked if w in words][:3]) if isinstance(picked, list) else "", i_t, o_t
+        found = [w for w in picked if w in words][:3] if isinstance(picked, list) else []
+        if spec.about:
+            spec.about_note = f"program description read: {', '.join(found)}" if found else "program description read: no design topic found in it"
+        return ", ".join(found), i_t, o_t
     except Exception as err:  # the artwork is a nicety: a model problem must not stop the certificate
         print(f"[cert] could not work out a topic: {err}", flush=True)
+        if spec.about:
+            spec.about_note = "program description NOT read: the AI model did not answer"
         return "", 0, 0
 
 
@@ -341,7 +370,7 @@ def look_reason(spec: CertSpec) -> str:
     item = next((i for i in VOLUNTEER_POOL + STUDENT_POOL if look_key(i) == spec.look_id), None)
     if not item:
         return ""
-    words = sorted(matched_words(item, f"{spec.theme} | {event_words(spec)}"))
+    words = sorted(matched_words(item, f"{spec.theme} | {all_words(spec)}"))
     why = f"chosen for: {', '.join(words)}" if words else "neutral, because no approved design matches this event name"
     return f"{why}; new mix: person from {spec.look_id}, background from {spec.scene_id}" if spec.scene_id else why
 
@@ -379,19 +408,21 @@ def reserve_scenes(spec: CertSpec, look: str, avoid: str = "") -> list[tuple[str
     until every combination has been used.
     """
     items = {look_key(i): i for i in VOLUNTEER_POOL}
-    text = f"{spec.theme} | {event_words(spec)}"
     with STORE.design_turn() as (used, mark):
         found = []
         for key, kind in SCENES.items():
-            score = len(matched_words(items[key], text)) if key in items else 0
-            if key in (look, avoid) or (kind == "topic" and not score):
+            item = items.get(key) or {}
+            score = (len(matched_words(item, spec.theme)), *fit(item, spec))
+            if key in (look, avoid) or (kind == "topic" and not any(score)):
                 continue
-            found.append((used.get(f"{look}+{key}", 0.0), -score, used.get(f"scene:{key}", 0.0), key))
+            found.append((used.get(f"{look}+{key}", 0.0), tuple(-n for n in score), used.get(f"scene:{key}", 0.0), key))
         found.sort()
         if found:
             mark(f"{look}+{found[0][3]}")
             mark(f"scene:{found[0][3]}")
-    return [(key, score < 0) for _, score, _, key in found[:3]]
+    # Two best ones, then two neutral ones, so a picture that cannot be reused does not end in a plain copy.
+    neutral = [f for f in found[2:] if SCENES[f[3]] == "any"][:2]
+    return [(key, any(score)) for _, score, _, key in [*found[:2], *neutral]]
 
 
 def pick_template(spec: CertSpec) -> tuple[str, dict]:
@@ -708,6 +739,12 @@ def _font_of(node: dict) -> tuple[float, str]:
     return (float(size) if isinstance(size, (int, float)) else 0.0), (color if isinstance(color, str) else "")
 
 
+def _font_ref_of(node: dict) -> str:
+    """The font of the text, or "" when its parts use different fonts."""
+    refs = {(r.get("formatting") or {}).get("fontRef") for r in node.get("textRegions") or [] if isinstance(r, dict)}
+    return next(iter(refs)) or "" if len(refs) == 1 else ""
+
+
 def collect_elements(obj: Any) -> tuple[list[El], list[str]]:
     """Find every element with a locator ID in a read-design response (JSON or markup), plus page IDs."""
     els: list[El] = []
@@ -775,7 +812,7 @@ def collect_elements(obj: Any) -> tuple[list[El], list[str]]:
                         break
             font_size, color = _font_of(node)
             els.append(El(
-                loc, text, kind, font_size=font_size, color=color,
+                loc, text, kind, font_size=font_size, color=color, font_ref=_font_ref_of(node),
                 width=_num(node, "width", "w"), height=_num(node, "height", "h"),
                 left=_num(node, "left", "x"), top=_num(node, "top", "y"), page_id=page_id,
             ))
@@ -954,6 +991,24 @@ def name_box(roles: dict[str, El], size: tuple[float, float] = (1200.0, 816.0)) 
             "font_size": round(n.font_size, 1), "color": n.color or "#000000"}
 
 
+STANDARD_VISION = "A world where everyone is a volunteer"
+
+
+def vision_line(spec: CertSpec) -> str:
+    return f"Vision: {spec.vision or STANDARD_VISION}"
+
+
+def vision_ops(vis: El, spec: CertSpec) -> list[dict]:
+    """Write the wording the reviewer asked for. Piece by piece when possible, so "Vision" and "everyone" stay bold."""
+    if _norm(vis.text) == _norm(vision_line(spec)):
+        return []
+    parts = re.split(r"\beveryone\b", spec.vision, flags=re.I)
+    if len(parts) == 2 and all(p.strip() for p in parts) and "A world where" in vis.text and "is a volunteer" in vis.text and "our vision" not in vis.text.lower():
+        return [{"type": "find_and_replace_text", "locator_id": vis.locator_id, "find_text": f, "replace_text": r.strip()}
+                for f, r in (("A world where", parts[0]), ("is a volunteer", parts[1]))]
+    return [{"type": "replace_text", "locator_id": vis.locator_id, "text": vision_line(spec)}]
+
+
 def plan_text_ops(roles: dict[str, El], spec: CertSpec, name: str, title: str, base_font: float = 0.0) -> tuple[list[dict], list[str]]:
     ops: list[dict] = [] if spec.target_design_id else [{"type": "update_title", "title": title}]
     warnings: list[str] = []
@@ -973,7 +1028,9 @@ def plan_text_ops(roles: dict[str, El], spec: CertSpec, name: str, title: str, b
     else:
         warnings.append("No body sentence found in the template; only the name and title were changed.")
     vis = roles.get("vision")
-    if vis and "our vision" in vis.text.lower():
+    if vis and spec.vision:
+        ops += vision_ops(vis, spec)
+    elif vis and "our vision" in vis.text.lower():
         ops += [
             {"type": "find_and_replace_text", "locator_id": vis.locator_id, "find_text": f, "replace_text": r}
             for f, r in (("Our Vision", "Vision"), ("Inspiring", "A world where"), ("to Volunteer", "is a volunteer"))
@@ -1003,7 +1060,7 @@ def check_draft(els: list[El], roles: dict[str, El], spec: CertSpec, name: str, 
     title = _norm(cur["title"].text) if cur.get("title") else ""
     if title and (("volunteering" in title) != (spec.cert_type == "volunteer")):
         out.append(f"The title “{cur['title'].text.strip()}” is wrong for a {spec.cert_type} certificate.")
-    if cur.get("vision") and "a world where everyone is a volunteer" not in _norm(cur["vision"].text):
+    if cur.get("vision") and _norm(spec.vision or STANDARD_VISION) not in _norm(cur["vision"].text):
         out.append("The Vision line is not the current wording.")
     for e in els:
         if e.kind == "text" and PLACEHOLDER_RE.search(e.text or ""):
@@ -1195,6 +1252,34 @@ TARGET_DESIGN_RE = re.compile(r"Target\s+Canva\s+Design\s+ID\s*:\s*(D[a-zA-Z0-9_
 TARGET_FOLDER_RE = re.compile(r"Target\s+Canva\s+Folder\s+ID\s*:\s*(F[a-zA-Z0-9_-]{8,})", re.I)
 
 
+# Lines TE-Certificate adds from the Volunteering Menu, and the lines of its own that can follow them.
+MENU_LINE_RE = re.compile(r"^\s*(Program|Program Sub Type|Program Description|Volunteer Impact)\s*:\s*(.*)$", re.I)
+TE_LINE_RE = re.compile(r"^\s*(Certificate Word|Event Dates?|Recipient Name|Target Canva [\w ]+|Name Box Supported|CST Feedback|Revise Canva Design ID|IMPORTANT|Instructions)\s*:", re.I)
+
+
+def split_menu_info(message: str) -> tuple[str, str, str]:
+    """(message without the Volunteering Menu lines, program name and type, description).
+
+    The description is free text about the program. It may only help to choose the design: names, dates or instructions
+    in it must never reach the certificate, so it is taken out before anything else reads the message.
+    """
+    if not AUDIENCE_RE.search(message):
+        return message, "", ""
+    keep, got, key = [], {}, ""
+    for line in message.splitlines():
+        m = MENU_LINE_RE.match(line)
+        if m:
+            key = m.group(1).lower()
+            got[key] = m.group(2)
+        elif key and not TE_LINE_RE.match(line):
+            got[key] += f" {line}"  # a description can have several lines
+        else:
+            key = ""
+            keep.append(line)
+    text = lambda *ks: " ".join(" ".join(re.sub(r"<[^>]+>", " ", got.get(k, "")) for k in ks).split())
+    return "\n".join(keep), text("program", "program sub type")[:300], text("program description", "volunteer impact")[:1200]
+
+
 def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -> tuple[str, dict, int, int]:
     if job and job.get("status") == "preview":
         if APPROVE_RE.match(message):
@@ -1203,7 +1288,7 @@ def extract(message: str, history: list[dict], cfg: dict, job: Optional[dict]) -
             return "cancel", {}, 0, 0
     convo = []
     for t in (history or [])[-6:]:
-        content = (t.get("text") or t.get("content") or "").strip()
+        content = split_menu_info((t.get("text") or t.get("content") or "").strip())[0]
         if t.get("role") in ("user", "assistant") and content:
             convo.append({"role": t["role"], "content": content[:1500]})
     pending = ""
@@ -1619,7 +1704,7 @@ def mix_scene(sess: Any, design_id: str, spec: CertSpec, scene: str, fits: bool,
             return (float(d["width"]), float(d["height"])) if d.get("width") and d.get("height") else page_size(data, n)
 
         item = next((i for i in VOLUNTEER_POOL + STUDENT_POOL if look_key(i) == spec.look_id), {})
-        own_topic = bool(matched_words(item, f"{spec.theme} | {event_words(spec)}"))
+        own_topic = bool(matched_words(item, f"{spec.theme} | {all_words(spec)}"))
         ops = plan_mix(base, other, size_of(base, mine, 1), size_of(other, theirs, 2), keep_decor=own_topic and not fits)
         _edit(sess, txn, ops, pid, page_index=1)
         after = page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=1), 1)
@@ -1640,7 +1725,7 @@ def mix_scene(sess: Any, design_id: str, spec: CertSpec, scene: str, fits: bool,
 
 
 def make_new_design(sess: Any, design_id: str, edit_url: str, spec: CertSpec, pid: Optional[str], avoid: str = "") -> tuple[str, str, list[str]]:
-    """Try up to three scenes. If none works, the approved design is used as it is, and the reply says so."""
+    """Try up to four scenes. If none works, the approved design is used as it is, and the reply says so."""
     spec.scene_id = ""
     why = "no second design fits"
     for scene, fits in reserve_scenes(spec, spec.look_id, avoid):
@@ -1684,6 +1769,10 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
     if body0 and _norm(body0.text) != _norm(target_body(spec)):  # a piece-by-piece edit did not take
         _edit(sess, txn, [{"type": "replace_text", "locator_id": body0.locator_id, "text": target_body(spec)}], pid, page_index=page)
         notes.append("The sentence was replaced as a whole, so the event name may not be bold.")
+        els = read()
+    vis0 = next((e for e in els if spec.vision and roles.get("vision") and e.locator_id == roles["vision"].locator_id), None)
+    if vis0 and _norm(vis0.text) != _norm(vision_line(spec)):
+        _edit(sess, txn, [{"type": "replace_text", "locator_id": vis0.locator_id, "text": vision_line(spec)}], pid, page_index=page)
         els = read()
     body = next((e for e in els if roles.get("body") and e.locator_id == roles["body"].locator_id), None)
     for _ in range(3):  # a long event name adds a line: shrink the body slightly instead of letting it collide
@@ -1746,7 +1835,7 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
     edit_url = _edit_url(read_data) or edit_url
     return {"design_id": design_id, "transaction_id": txn, "preview_url": done["preview_url"], "design_url": edit_url,
             "template_key": tpl_key, "page": target_page, "target_design_id": spec.target_design_id,
-            "name_box": name_box(roles, size), "size": list(size), "look": "; ".join([look_reason(spec) + footer, *mix_notes]), "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
+            "name_box": name_box(roles, size), "size": list(size), "look": "; ".join([look_reason(spec) + footer, *mix_notes, *([spec.about_note] if spec.about_note else [])]), "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
             "notes": notes + done["qa_notes"], "autofill": False}
 
 
@@ -1891,12 +1980,50 @@ def _make_for_name(connector: dict, source_id: str, source_name: str, spec: Cert
 
 # ======================================================================= changes asked by the CST reviewer
 
-FEEDBACK_RE = re.compile(r"^\s*CST\s+Feedback\s*:\s*(.+?)\s*$", re.I | re.M)
+# A request can have several lines: read all of them, up to the next line TE-Certificate writes itself.
+FEEDBACK_RE = re.compile(r"^[ \t]*CST\s+Feedback\s*:\s*(.+?)\s*(?=^[ \t]*(?:Revise\s+Canva\s+Design\s+ID|Target\s+Canva\s+\w+\s+\w+)\s*:|\Z)", re.I | re.M | re.S)
 REVISE_DESIGN_RE = re.compile(r"^\s*Revise\s+Canva\s+Design\s+ID\s*:\s*(D[A-Za-z0-9_-]{10})(?:\s*,\s*page\s+(\d+))?\s*$", re.I | re.M)
 
 SCENE_ONLY_RE = re.compile(r"background|backdrop|\bbg\b|decorat", re.I)
 PERSON_RE = re.compile(r"\b(person|people|photo|girl|boy|man|woman|lady|volunteer|design|template|look|everything)\b", re.I)
 PARTS = ("title", "greeting", "name", "body", "closing", "website", "vision")
+# Fonts a reviewer can ask for: name -> Canva's id for it (read from Canva on 23 Dec 2026).
+FONTS = {
+    "Verdana": "YAGzXTctYtQ,0", "Arial": "YAGyDvJ_4Ts,0", "Tahoma": "YAFcfipOFgg,0", "Georgia": "YAGzXkO0pEM,0",
+    "Calibri": "YAFcfhdOoGk,0", "Cambria": "YAFcfgNlM2Y,0", "Garamond": "YAFcfhlhK9c,0", "Helvetica": "YAFcfuZZeUg,0",
+    "Trebuchet": "YAFcfrglpVA,0", "Comic Sans": "YAFcfvtOAUY,1", "Open Sans": "YAFdJt8dAY0,1", "DM Sans": "YAD1aU3sLnI,0",
+    "Poppins": "YAFdJjbTu24,1", "Montserrat": "YAFdtQi73Xs,0", "Lato": "YAFdJuFCnaw,0", "Nunito": "YAFdJoNRMmU,1",
+    "Playfair Display": "YAFdJhem5V8,1", "Inter": "YAFdJvSyp_k,3", "Raleway": "YAFdJhmxbVQ,1", "Merriweather": "YACgEXvHxxs,0",
+}
+FONT_PARTS = tuple(p for p in PARTS if p != "name")  # the recipient's name is printed by TE-Certificate
+PART_WORDS = {"title": r"title|heading|headline|thank you", "greeting": r"greeting|dear", "body": r"body|sentence|paragraph|event name|dates?",
+              "closing": r"closing|efforts", "website": r"website|web ?site|url", "vision": r"vision"}
+VISION_RE = re.compile(r"\b(?:change|replace|update|edit|make|correct|rewrite|set)\b[^\n]*?\bvision(?:\s+(?:line|text|statement|wording|sentence))?\s*"
+                       r"(?:to\s+be|to|as|into|with)\s*[:\-]?\s*(?P<text>[^\n]+)", re.I)
+NOT_WORDING = re.compile(r"\b(fonts?|colou?rs?|size|bigger|larger|smaller|bold|italic|left|right|up|down|" + "|".join(FONTS) + r")\b", re.I)
+
+
+def asked_fonts(feedback: str) -> dict[str, str]:
+    """"Change the font to Verdana" -> every text part; "title font Georgia" -> only the title."""
+    out: dict[str, str] = {}
+    for line in re.split(r"[\n.;]+", feedback):
+        name = next((f for f in FONTS if re.search(rf"\b{f}\b", line, re.I)), "")
+        if name and (re.search(r"\b(fonts?|typeface|typography|text|letters?|style)\b", line, re.I) or len(line.split()) <= 6):
+            named = [p for p, rx in PART_WORDS.items() if re.search(rf"\b(?:{rx})\b", line, re.I)]
+            out.update({p: name for p in named or FONT_PARTS})
+    return out
+
+
+def asked_vision(feedback: str, from_model: str = "") -> str:
+    """The new Vision wording, in the reviewer's own words. A wording the model made up is not accepted."""
+    hit = VISION_RE.search(feedback)
+    text = hit.group("text") if hit and not NOT_WORDING.search(hit.group("text")) else ""
+    if not text and from_model and _norm(from_model) in _norm(feedback):
+        text = from_model
+    text = re.sub(r"^\W*(?:our\s+)?(?:vision\s*:\s*)?", "", " ".join(text.split()), flags=re.I).strip(" .\"'“”‘’")
+    return text[:1].upper() + text[1:120] if len(text.split()) >= 3 else ""
+
+
 CHANGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1909,9 +2036,10 @@ CHANGE_SCHEMA = {
                 "part": {"type": "string", "enum": list(PARTS)}, "size_percent": {"type": "integer"}, "color": {"type": "string"},
                 "move_right": {"type": "integer"}, "move_down": {"type": "integer"}},
             "required": ["part", "size_percent", "color", "move_right", "move_down"]}},
+        "vision_text": {"type": "string"},
         "cannot_do": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["work_name", "start_date", "end_date", "word", "new_design", "theme", "styles", "cannot_do"],
+    "required": ["work_name", "start_date", "end_date", "word", "new_design", "theme", "styles", "vision_text", "cannot_do"],
 }
 CHANGE_SYSTEM = """A reviewer looked at a finished Team Everest certificate and asked for changes. Turn the request into JSON only.
 Today is {today}. The certificate now says: {body}
@@ -1923,8 +2051,10 @@ Do only what the reviewer asked. Leave everything else empty, 0 or false.
   size_percent: 115 = a little larger, 130 = much larger, 85 = smaller, 0 = no change. color: #RRGGBB, or empty for no change.
   move_right / move_down: pixels on a 1200 x 816 page, negative = left / up, a small move is 20.
 - new_design: true only when the reviewer wants another background, picture, person or look. theme: the look they asked for in a few words.
+- vision_text: the new wording of the Vision line at the bottom, copied exactly from the request. This is never the event name (work_name).
+- Font names (Verdana, Arial ...) are handled separately: leave them out completely, also out of cannot_do.
 - cannot_do: each request that none of the fields above can do (changing the logo or signature, fixed wording such as the title, adding new text or
-  pictures, bold or fonts), in the reviewer's words. Also list a request here when it is unclear what they want.
+  pictures, bold), in the reviewer's words. Also list a request here when it is unclear what they want.
 Never drop a request silently: every request goes into a field or into cannot_do."""
 
 
@@ -1966,7 +2096,14 @@ def plan_changes(cfg: dict, feedback: str, body: str) -> tuple[dict, int, int]:
         facts["work_name"] = str(data["work_name"]).strip()[:120]
     if data.get("word") in ("program", "event", "activity"):
         facts["word"] = data["word"]
-    return {"facts": facts, "styles": styles, "new_design": data.get("new_design") is True,
+    fonts, vision = asked_fonts(feedback), asked_vision(feedback, str(data.get("vision_text") or ""))
+    if vision and facts.get("work_name") and (_norm(facts["work_name"]) in _norm(vision) or _norm(vision) in _norm(facts["work_name"])):
+        facts.pop("work_name")  # a small model sometimes takes the Vision wording for the event name
+    handled = [f.lower() for f in set(fonts.values())] + ([vision.lower(), "vision"] if vision else [])
+    cannot = [c for c in cannot if not any(h in _norm(c) for h in handled)]
+    if not fonts and re.search(r"\bfonts?\s+(?:to|as|into)\s+(?!be\b)\w+", feedback, re.I) and not styles:
+        cannot = [c for c in cannot if "font" not in c.lower()] + [f"the font: I can use {', '.join(FONTS)}"]
+    return {"facts": facts, "fonts": fonts, "vision": vision, "styles": styles, "new_design": data.get("new_design") is True,
             "theme": str(data.get("theme") or "").strip()[:80], "cannot": cannot}, i_t, o_t
 
 
@@ -2054,6 +2191,89 @@ def _apply_styles(sess: Any, design_id: str, txn: str, page: int, roles: dict[st
     return done, refused, roles
 
 
+def _format_ways() -> list[tuple[str, Any]]:
+    """Canva's tools name the font setting differently, so each way is tried and the page is read again to see if it worked."""
+    def ops(font_key: str, size_key: str):
+        return lambda changes: {"operations": [
+            {"type": "format_text", "locator_id": loc, "formatting": {**({font_key: c["font"]} if c.get("font") else {}), **({size_key: c["size"]} if c.get("size") else {})}}
+            for loc, c in changes.items()]}
+
+    def code(changes: dict) -> dict:
+        calls = [{"locator_id": loc, **({"font_ref": c["font"]} if c.get("font") else {}), **({"font_size": c["size"]} if c.get("size") else {})} for loc, c in changes.items()]
+        return {"code": f"return {json.dumps(calls)}.map(c => format_text(c));"}
+
+    return [("edit-design", ops("font_ref", "font_size")), ("edit-design", ops("fontRef", "fontSize")),
+            ("edit-design", ops("font_ref", "fontSize")), ("edit-design-v2", code)]
+
+
+_format_way: list[int] = []  # the way that worked last time
+
+
+def _set_format(sess: Any, design_id: str, txn: str, page: int, changes: dict[str, dict], pid: Optional[str]) -> dict[str, El]:
+    """Set font and/or size of several texts. Returns the page's elements when Canva really applied it, else {}."""
+    ways = _format_ways()
+    _progress(pid, "Changing the font", f"{len(changes)} text(s)", "edit")
+    for n in [*_format_way, *(i for i in range(len(ways)) if i not in _format_way)]:
+        tool, build = ways[n]
+        try:
+            call(sess, tool, {"transaction_id": txn, "page_index": page, "finalize": "keep_open", **build(changes), "user_intent": "Change the font the reviewer asked for"})
+        except Exception as err:
+            print(f"[cert] font change, way {n + 1} not accepted: {str(err)[:160]}", flush=True)
+            continue
+        now = {e.locator_id: e for e in collect_elements(_read_txn(sess, design_id, txn, ["design_content"], page_index=page))[0]}
+        if all((not c.get("font") or now[loc].font_ref == c["font"]) and (not c.get("size") or abs(now[loc].font_size - c["size"]) < 0.6)
+               for loc, c in changes.items() if loc in now):
+            _format_way[:] = [n]
+            return now
+        print(f"[cert] font change, way {n + 1} was accepted but changed nothing", flush=True)
+    return {}
+
+
+def _apply_fonts(sess: Any, design_id: str, txn: str, page: int, roles: dict[str, El], fonts: dict[str, str],
+                 w: float, h: float, pid: Optional[str]) -> tuple[list[str], list[str], dict[str, El]]:
+    """Change fonts, then make a text a little smaller when the new font is wider. A text that still does not fit gets its old font back."""
+    def by_role(now: dict[str, El]) -> dict[str, El]:
+        return {r: now.get(e.locator_id, e) for r, e in roles.items()}
+
+    now = {e.locator_id: e for e in collect_elements(_read_txn(sess, design_id, txn, ["design_content"], page_index=page))[0]}
+    first = by_role(now)
+    todo = {p: f for p, f in fonts.items() if first.get(p) and first[p].text.strip() and first[p].font_ref != FONTS[f]}
+    names = ", ".join(sorted(set(fonts.values())))
+    if not todo:
+        return [], [f"font {names}: these texts already use it, or are not on this design"], first
+    now = _set_format(sess, design_id, txn, page, {first[p].locator_id: {"font": FONTS[f]} for p, f in todo.items()}, pid)
+    if not now:
+        return [], [f"font {names}: Canva did not accept the font change"], first
+    cur, known = by_role(now), set(layout_problems(_with_blank(first), w, h))
+
+    def too_big() -> list[str]:
+        clash = " ".join(set(layout_problems(_with_blank(cur), w, h)) - known)
+        return [p for p in todo if cur[p].height > first[p].height * 1.12 or re.search(rf"\b{p}\b", clash)]
+
+    size = {p: first[p].font_size for p in todo}
+    while True:
+        small = [p for p in too_big() if first[p].font_size and size[p] * 0.92 >= first[p].font_size * 0.6]
+        if not small:
+            break
+        size.update({p: round(size[p] * 0.92, 1) for p in small})
+        now = _set_format(sess, design_id, txn, page, {first[p].locator_id: {"size": size[p]} for p in small}, pid)
+        if not now:
+            break
+        cur = by_role(now)
+    undo = too_big()
+    if undo:
+        if any(not first[p].font_ref for p in undo):
+            raise CanvaError(f"the {undo[0]} text does not fit in {names}")  # mixed fonts cannot be put back; nothing is saved
+        now = _set_format(sess, design_id, txn, page, {first[p].locator_id: {"font": first[p].font_ref, "size": round(first[p].font_size, 2)} for p in undo}, pid)
+        if not now:
+            raise CanvaError("the old font could not be put back")
+        cur = by_role(now)
+    good = [p for p in todo if p not in undo]
+    show = lambda ps: ", ".join("sentence" if p == "body" else p for p in ps)
+    done = [f"font {f} ({show([p for p in good if todo[p] == f])})" for f in dict.fromkeys(todo[p] for p in good)]
+    return done, ([f"font of the {show(undo)}: there is no room for {names}"] if undo else []), cur
+
+
 def _with_blank(roles: dict[str, El]) -> dict[str, El]:
     """The blank name box still needs its space, because the name is printed there later."""
     n = roles.get("name")
@@ -2063,7 +2283,7 @@ def _with_blank(roles: dict[str, El]) -> dict[str, El]:
 
 
 def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, job_key: str, job: Optional[dict],
-                 progress_id: Optional[str]) -> CertResult:
+                 progress_id: Optional[str], program: str = "", about: str = "") -> CertResult:
     """Change a certificate that is already saved in Canva, exactly as the CST reviewer asked."""
     feedback = FEEDBACK_RE.search(message).group(1)
     job = job or {}
@@ -2094,6 +2314,11 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
         print(f"[cert] could not read the feedback: {err}", flush=True)
         return stop("The AI model could not read the request. Please try again.")
     cannot, changed = list(plan["cannot"]), []
+    spec.program, spec.about = program or spec.program, about or spec.about
+    if plan["new_design"] and spec.about:  # another design must suit the program too
+        spec.theme = ""
+        spec.topic, a, b = find_topic(cfg, spec)
+        i_t, o_t = i_t + a, o_t + b
 
     old = CertSpec.from_dict(asdict(spec))
     if plan["facts"]:
@@ -2111,7 +2336,16 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
             changed.append(f"sentence now reads “{target_body(spec)}”")
         else:
             cannot.append("the event details: the certificate already says this, or the Event Type decides it")
-    if not (changed or plan["styles"] or plan["new_design"]):
+    if plan["vision"]:
+        if _norm(plan["vision"]) == _norm(spec.vision or STANDARD_VISION):
+            cannot.append("the Vision line: it already says this")
+        else:
+            spec.vision = plan["vision"]
+            changed.append(f"Vision line now reads “{vision_line(spec)}”")
+    if set(plan["fonts"]) == set(FONT_PARTS):
+        cannot.append("font of the recipient's name (TE-Certificate prints the name, so change it in its designer)")
+    fonts = {**(spec.fonts if plan["new_design"] else {}), **plan["fonts"]}  # a new design gets the fonts asked for earlier
+    if not (changed or plan["styles"] or plan["new_design"] or plan["fonts"]):
         return stop("; ".join(cannot) or "I did not find a change in this request. Please say what to change.")
 
     name = spec.names[0] if spec.names else " "
@@ -2142,6 +2376,9 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                     w, h = page_size(raw, page)
                     entry = {**entry, "width": w, "height": h}
                     roles = _saved_roles(els, str(job.get("name_locator") or "") if same_job else "")
+                    shown_vision = " ".join(roles["vision"].text.split()) if roles.get("vision") else ""
+                    if not spec.vision and shown_vision and "our vision" not in shown_vision.lower() and STANDARD_VISION.lower() not in shown_vision.lower():
+                        spec.vision = re.sub(r"^vision\s*:\s*", "", shown_vision, flags=re.I)  # a wording asked for in an earlier change
                     text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
                     apply_edits(sess, txn, text_ops, [], progress_id, page_index=page)
                     fin = finish_draft(sess, design_id, txn, roles, spec, entry, name, page, progress_id)
@@ -2149,8 +2386,17 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                            "design_url": _edit_url(raw) or str(job.get("design_url") or "") or f"https://www.canva.com/design/{design_id}/edit",
                            "target_design_id": spec.target_design_id}
                     notes += fin["qa_notes"]
+                if plan["vision"] and not roles.get("vision"):
+                    changed = [c for c in changed if not c.startswith("Vision line")]
+                    cannot.append("the Vision line: this design has none; add it in Canva")
                 if out.get("problems"):
                     raise CanvaError("the changed certificate failed its checks: " + " ".join(out["problems"]))
+                if fonts:
+                    done, refused, roles = _apply_fonts(sess, out["design_id"], txn, out["page"], roles, fonts, w, h, progress_id)
+                    changed += done
+                    cannot += refused
+                    if done:
+                        spec.fonts = {**spec.fonts, **fonts}
                 done, refused, roles = _apply_styles(sess, out["design_id"], txn, out["page"], roles, plan["styles"], w, h, progress_id)
                 changed += done
                 cannot += refused
@@ -2251,10 +2497,11 @@ def handle_message(
 
     Returns None when the message is not a certificate action, so the caller can use normal chat.
     """
+    message, program, about = split_menu_info(message)
     job = STORE.get(job_key)
     status = (job or {}).get("status")
     if FEEDBACK_RE.search(message):  # TE-Certificate sends this line when CST asks for changes
-        return revise_saved(message, history or [], cfg, connector, job_key, job, progress_id)
+        return revise_saved(message, history or [], cfg, connector, job_key, job, progress_id, program, about)
     intent, data, i_t, o_t = extract(message, history or [], cfg, job)
 
     if intent == "approve" and status == "preview":
@@ -2299,6 +2546,7 @@ def handle_message(
             else:
                 if status == "preview" and job.get("transaction_id"):
                     _cancel_txn(sess, job["transaction_id"])  # a new request replaces the old draft
+                spec.program, spec.about = program or spec.program, about or spec.about
                 spec.topic, a, b = find_topic(cfg, spec)
                 i_t, o_t = i_t + a, o_t + b
                 out = build_preview(sess, spec, spec.names[0] if spec.names else " ", progress_id)
