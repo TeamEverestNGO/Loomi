@@ -157,7 +157,7 @@ SCENES: dict[str, str] = {
     f"{_USE_LATER}:3": "any",      # cream paper, puzzle pieces, scissors
     f"{_USE_LATER}:8": "any",      # light bulb and idea art
     "DAHcqBhXko0:1": "any",        # lilac, purple and yellow cubes
-    "DAHcXIJrbAo:1": "any",        # white texture, blue and yellow shapes
+    # not DAHcXIJrbAo: its white texture is a grey picture made see-through, which Canva does not copy, so it turns dark grey
     "DAHYhbsJ50o:1": "any",        # yellow paper
     "DAHSvJh780o:1": "any",        # cream with blue shapes
     "DAHTk09ZvVQ:1": "topic",      # crayons and stickers
@@ -169,6 +169,29 @@ SCENES: dict[str, str] = {
     "DAHT2LIaBS0:1": "topic",      # beach
     f"{_USE_LATER}:4": "topic",    # beach
 }
+# Who is on each design, so "change the girl to a child" finds the right person. Add new designs here too.
+WHO: dict[str, set[str]] = {
+    f"{_USE_LATER}:3": {"child", "girl"}, "DAHTk09ZvVQ:1": {"child", "girl"}, "DAHcqBhXko0:1": {"child", "girl"},
+    "DAHSvJh780o:1": {"child", "girl"}, "DAHcpfShzd4:1": {"child", "girl"}, "DAHHevHvH8I:1": {"child", "girl"},
+    "DAHPiwZAgB4:1": {"child", "girl"}, "DAHLaE7lFIg:1": {"child", "girl"}, "DAHM6Zws-ys:1": {"child", "girl"},
+    "DAHalfdi9S0:1": {"child", "boy"},
+    f"{_USE_LATER}:8": {"woman"}, "DAHYhbsJ50o:1": {"woman"}, f"{_USE_LATER}:61": {"woman"}, f"{_USE_LATER}:62": {"woman"},
+    f"{_USE_LATER}:10": {"woman"}, "DAHcXIJrbAo:1": {"woman"}, "DAHLsfW3-E8:1": {"woman"},
+    "DAHYhru7RVc:1": {"man"},
+    "DAHdONLRMwE:1": {"man"}, "DAHdONLRMwE:2": {"woman"}, "DAHdONLRMwE:3": {"woman"},
+}
+# These people hold something for one kind of event (a lamp, a kit, a snowman, bags): only for an event that fits.
+WITH_PROP = {"DAHHevHvH8I:1", "DAHPiwZAgB4:1", "DAHLaE7lFIg:1", "DAHM6Zws-ys:1", "DAHLsfW3-E8:1", "DAHYhru7RVc:1"}
+# The person is known to be a separate picture, so any background can go behind.
+SEPARATE = {f"{_USE_LATER}:3", f"{_USE_LATER}:8", f"{_USE_LATER}:61", "DAHTk09ZvVQ:1", "DAHcqBhXko0:1", "DAHcXIJrbAo:1", "DAHYhbsJ50o:1"}
+# Background colours a reviewer can ask for. Light tones, because the text on the certificate is black.
+BACK_COLOURS = {
+    "purple": "#D9C2F5", "violet": "#D9C2F5", "lavender": "#E6DAFA", "lilac": "#E6DAFA", "pink": "#FBD0E0", "rose": "#FBD0E0", "red": "#F7BDBD",
+    "orange": "#FFD5AB", "peach": "#FFDCC8", "gold": "#F6DF9B", "yellow": "#FCEFA6", "green": "#CBEBC5", "teal": "#BDE6E0", "turquoise": "#BDE6E0",
+    "sky blue": "#CFE8FB", "blue": "#C5DDF8", "brown": "#E5D0BC", "beige": "#F3E8D6", "cream": "#FBF3DF", "white": "#FFFFFF", "grey": "#E3E3E3", "gray": "#E3E3E3",
+}
+# Used on new certificates only when a person has already been on every picture background, so designs do not repeat.
+SPARE_COLOURS = ["lavender", "sky blue", "peach", "teal", "cream", "pink"]
 _SIZE = {"width": 1200, "height": 816}
 DEFAULT_TEMPLATES: dict[str, dict] = {
     **{f"volunteer:{w}": {"design_id": "DAHZwv0qCN0", "pool": VOLUNTEER_POOL, **_SIZE} for w in ("event", "program", "activity", "*")},
@@ -213,6 +236,9 @@ class CertSpec:
     look_id: str = ""            # "design:page" chosen for this certificate; fixed once chosen
     avoid_look: str = ""         # the reviewer did not want this design again
     scene_id: str = ""           # "design:page" whose background and decorations are behind the person
+    who: list[str] = field(default_factory=list)  # person a reviewer asked for, most important first: ["child", "girl"]
+    back_colour: str = ""        # background colour a reviewer asked for, e.g. "purple"
+    keep_scene: str = ""         # only the person changes: keep this background
     keep_look: str = ""          # the reviewer wants only another background: keep this person
     vision: str = ""             # Vision wording a reviewer asked for; empty = the standard line
     fonts: dict = field(default_factory=dict)  # text part -> font name a reviewer asked for
@@ -372,6 +398,8 @@ def look_reason(spec: CertSpec) -> str:
         return ""
     words = sorted(matched_words(item, f"{spec.theme} | {all_words(spec)}"))
     why = f"chosen for: {', '.join(words)}" if words else "neutral, because no approved design matches this event name"
+    if spec.scene_id.startswith("colour:"):
+        return f"{why}; new mix: person from {spec.look_id}, {spec.scene_id[7:]} background"
     return f"{why}; new mix: person from {spec.look_id}, background from {spec.scene_id}" if spec.scene_id else why
 
 
@@ -384,6 +412,17 @@ def _apply_look(entry: dict, spec: CertSpec) -> dict:
     return {**entry, "design_id": chosen["id"], "pages": [chosen["page"]]} if chosen else entry
 
 
+def looks_with(pool: list[dict], spec: CertSpec, used: dict[str, float]) -> list[dict]:
+    """Designs that show the person the reviewer asked for, best first."""
+    out = []
+    for i in pool:
+        key, tags, suits = look_key(i), WHO.get(look_key(i), set()), fit(i, spec)
+        if spec.who[0] not in tags or key == spec.avoid_look or (key in WITH_PROP and not any(suits)):
+            continue
+        out.append(((-len(tags & set(spec.who)), bool(spec.back_colour) and key not in SEPARATE, *(-n for n in suits), used.get(key, 0.0)), i))
+    return [i for _, i in sorted(out, key=lambda x: x[0])]
+
+
 def reserve_look(spec: CertSpec, entry: dict) -> list[tuple[str, int]]:
     """Choose the design for a new certificate and mark it used, in one step. Returns it with the next best ones."""
     pool = entry.get("pool")
@@ -391,6 +430,10 @@ def reserve_look(spec: CertSpec, entry: dict) -> list[tuple[str, int]]:
         return [(entry["design_id"], choose_page(spec, entry))] + [(d, 1) for d in entry.get("fallback_ids") or []]
     with STORE.design_turn() as (used, mark):
         ranked = [i for i in rank_looks(pool, spec, used) if look_key(i) != spec.avoid_look]
+        if spec.who and not spec.keep_look:
+            ranked = looks_with(pool, spec, used)
+            if not ranked:
+                raise CanvaError(f"there is no approved design with a {spec.who[0]} for this certificate")
         keep = next((i for i in pool if spec.keep_look and look_key(i) == spec.keep_look), None)
         if keep:
             ranked = [keep, *(i for i in ranked if i is not keep)]
@@ -416,13 +459,16 @@ def reserve_scenes(spec: CertSpec, look: str, avoid: str = "") -> list[tuple[str
             if key in (look, avoid) or (kind == "topic" and not any(score)):
                 continue
             found.append((used.get(f"{look}+{key}", 0.0), tuple(-n for n in score), used.get(f"scene:{key}", 0.0), key))
+        found += [(used.get(f"{look}+colour:{c}", 0.0), (1,), used.get(f"scene:colour:{c}", 0.0), f"colour:{c}")
+                  for c in SPARE_COLOURS if f"colour:{c}" != avoid]
         found.sort()
+        found.sort(key=lambda f: f[3] != spec.keep_scene)
         if found:
             mark(f"{look}+{found[0][3]}")
             mark(f"scene:{found[0][3]}")
     # Two best ones, then two neutral ones, so a picture that cannot be reused does not end in a plain copy.
-    neutral = [f for f in found[2:] if SCENES[f[3]] == "any"][:2]
-    return [(key, any(score)) for _, score, _, key in [*found[:2], *neutral]]
+    neutral = [f for f in found[2:] if SCENES.get(f[3], "any") == "any"][:3]
+    return [(key, any(n < 0 for n in score)) for _, score, _, key in [*found[:2], *neutral]]
 
 
 def pick_template(spec: CertSpec) -> tuple[str, dict]:
@@ -1724,15 +1770,71 @@ def mix_scene(sess: Any, design_id: str, spec: CertSpec, scene: str, fits: bool,
                                      "user_intent": "Remove the page whose background was borrowed"})
 
 
+def _colour_ways(page_id: str, colour: str) -> list[tuple[str, dict]]:
+    """Canva's tools describe a page background differently, so each way is tried and the page is read again."""
+    return [("edit-design", {"operations": [{"type": "set_background", "page_id": page_id, "color": colour}]}),
+            ("edit-design", {"operations": [{"type": "set_background", "page_id": page_id, "background": {"color": colour}}]}),
+            ("edit-design-v2", {"code": f"return [set_background({json.dumps({'page_id': page_id, 'color': colour})})];"})]
+
+
+def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) -> None:
+    """Give OUR OWN one-page copy a plain background in the asked colour. Person, decorations and text stay."""
+    if design_id in {i["id"] for i in VOLUNTEER_POOL + STUDENT_POOL} or _count_design_pages(sess, design_id) != 1:
+        raise CanvaError("only a fresh one-page copy can get another background")
+    colour = BACK_COLOURS[name]
+    _progress(pid, "Changing the background", name, "edit")
+    txn, _, _, data = _open_transaction(sess, design_id, pid, page_index=1)
+    try:
+        node = page_node(data, 1)
+        dims = node.get("dimensions") or {}
+        w, h = (float(dims["width"]), float(dims["height"])) if dims.get("width") and dims.get("height") else page_size(data, 1)
+        parts = page_parts(node, w, h)
+        if len(parts["people"]) != 1:
+            raise CanvaError("the person cannot be separated from the background in this design")
+        drop = [parts["background"]] if parts["background"] else []
+        drop += [e for e in parts["decor"] if _box(e)[2] - _box(e)[0] >= 0.6 * w]  # wide strips belong to the old background
+        if drop:
+            _edit(sess, txn, [{"type": "delete_element", "locator_id": e["locator_id"]} for e in drop], pid, page_index=1)
+        for n, (tool, args) in enumerate(_colour_ways(node["id"], colour), 1):
+            try:
+                call(sess, tool, {"transaction_id": txn, "page_index": 1, "finalize": "keep_open", **args, "user_intent": "Set the background colour"})
+            except Exception as err:
+                print(f"[cert] background colour, way {n} not accepted: {str(err)[:160]}", flush=True)
+                continue
+            after = page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=1), 1)
+            back = after.get("background") or {}
+            left = {e["locator_id"] for e in after["elements"]}
+            if str((back.get("color") or {}).get("color") or "").upper() == colour and not (back.get("media") or {}).get("mediaId") and not left & {e["locator_id"] for e in drop}:
+                break
+        else:
+            raise CanvaError(f"Canva did not accept a {name} background")
+        _commit(sess, txn, pid)
+        txn = ""
+    finally:
+        if txn:
+            _cancel_txn(sess, txn)
+
+
 def make_new_design(sess: Any, design_id: str, edit_url: str, spec: CertSpec, pid: Optional[str], avoid: str = "") -> tuple[str, str, list[str]]:
     """Try up to four scenes. If none works, the approved design is used as it is, and the reply says so."""
     spec.scene_id = ""
+    if spec.back_colour:
+        colour_background(sess, design_id, spec.back_colour, pid)  # asked for exactly this colour: never answer with something else
+        spec.scene_id = f"colour:{spec.back_colour}"
+        return design_id, edit_url, []
+    if spec.keep_scene and spec.keep_scene == spec.look_id:  # the wanted person already stands on this background
+        return design_id, edit_url, []
     why = "no second design fits"
     for scene, fits in reserve_scenes(spec, spec.look_id, avoid):
         try:
-            mix_scene(sess, design_id, spec, scene, fits, pid)
+            if scene.startswith("colour:"):
+                colour_background(sess, design_id, scene[7:], pid)
+            else:
+                mix_scene(sess, design_id, spec, scene, fits, pid)
         except Exception as err:
             why = str(err)[:160]
+            with STORE.design_turn() as (_, mark):
+                mark(f"{spec.look_id}+{scene}")  # try another one first next time
             print(f"[cert] could not mix {spec.look_id} with {scene}: {err}", flush=True)
             if _count_design_pages(sess, design_id) != 1:  # the borrowed page is stuck: start again from a clean copy
                 src, page = spec.look_id.rsplit(":", 1)
@@ -1818,7 +1920,7 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
             return fast
         (design_id, edit_url), used = _first_that_opens(sources, lambda src, p: _open_copy(sess, src, p, pid))
         _remember_look(spec, used)
-        if MIX_DESIGNS and from_pool and spec.look_id:
+        if (MIX_DESIGNS or spec.back_colour) and from_pool and spec.look_id:
             design_id, edit_url, mix_notes = make_new_design(sess, design_id, edit_url, spec, pid, avoid=avoid_scene)
         if used[0] != entry["design_id"]:
             entry = {k: v for k, v in entry.items() if k not in ("name_hint", "name_locator_id")}
@@ -2024,6 +2126,60 @@ def asked_vision(feedback: str, from_model: str = "") -> str:
     return text[:1].upper() + text[1:120] if len(text.split()) >= 3 else ""
 
 
+PEOPLE = [  # what a reviewer writes -> person on the design, most specific first
+    (r"(?:girl|female)\s+(?:child|kid)|(?:little|small|young|school)\s*girl", ["child", "girl"]),
+    (r"(?:boy|male)\s+(?:child|kid)|(?:little|small|young|school)\s*boy|boys?", ["boy"]),
+    (r"child(?:ren)?|kids?|toddler", ["child"]), (r"girls?", ["girl"]),
+    (r"wom[ae]n|lad(?:y|ies)|female", ["woman"]), (r"m[ae]n|gentlem[ae]n|male", ["man"]),
+]
+PEOPLE_RE = re.compile("|".join(rf"(?P<p{n}>\b(?:{rx})\b)" for n, (rx, _) in enumerate(PEOPLE)), re.I)
+COLOUR_RE = re.compile(r"\b(" + "|".join(sorted(BACK_COLOURS, key=len, reverse=True)) + r")\b", re.I)
+BACK_RE = re.compile(r"\b(back\s*ground|backdrop|bg)\b", re.I)
+
+
+def _clauses(feedback: str) -> list[str]:
+    return [c for c in re.split(r"[\n.;,]+|\band\b|\balso\b|\bthen\b", feedback, flags=re.I) if c.strip()]
+
+
+def asked_person(feedback: str) -> list[str]:
+    """"change the girl to child" -> ["child", "girl"]: the person AFTER "to" is wanted, the one before is on the design now."""
+    for clause in _clauses(feedback):
+        hits = [(m.start(), PEOPLE[int(m.lastgroup[1:])][1]) for m in PEOPLE_RE.finditer(clause)]
+        if not hits or VISION_RE.search(clause):
+            continue
+        instead = re.search(r"\binstead\s+of\b", clause, re.I)
+        to = re.search(r"\b(?:to|into|with|by|as)\b", clause, re.I)
+        if instead:
+            rest = PEOPLE_RE.sub("", clause[instead.end():])
+            new = [t for at, t in hits if at < instead.start()] or ([hits[1][1]] if len(hits) > 1 and rest.strip() else [])
+            was = [t for at, t in hits if at > instead.start() and t not in new]
+        elif to and any(at > to.start() for at, _ in hits):
+            new, was = [t for at, t in hits if at > to.start()], [t for at, t in hits if at < to.start()]
+        elif re.search(r"\b(?:use|show|need|want|add|put|have|should|must|give|make)\b", clause, re.I) and not re.search(r"\b(?:remove|no|not|without|bigger|smaller|larger|move)\b", clause, re.I):
+            new, was = [hits[-1][1]], []
+        else:
+            continue
+        if new:
+            girl_or_boy = [w for w in (was[0] if was else []) if w in ("girl", "boy")]
+            return list(dict.fromkeys([*new[0], *(girl_or_boy if new[0] == ["child"] else [])]))
+    return []
+
+
+def asked_background(feedback: str) -> tuple[str, str]:
+    """(colour, problem) for "make the background in purple colour"."""
+    for clause in _clauses(feedback):
+        if not BACK_RE.search(clause):
+            continue
+        to = re.search(r"\b(?:to|into|as|in|with)\b", clause, re.I)
+        hits = list(COLOUR_RE.finditer(clause))
+        after = [m for m in hits if to and m.start() > to.start()]
+        if hits:
+            return (after or hits)[0].group(1).lower(), ""
+        if re.search(r"\b(black|navy|maroon)\b", clause, re.I):
+            return "", "a dark background: the text on the certificate is black, so it could not be read"
+    return "", ""
+
+
 CHANGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -2103,7 +2259,15 @@ def plan_changes(cfg: dict, feedback: str, body: str) -> tuple[dict, int, int]:
     cannot = [c for c in cannot if not any(h in _norm(c) for h in handled)]
     if not fonts and re.search(r"\bfonts?\s+(?:to|as|into)\s+(?!be\b)\w+", feedback, re.I) and not styles:
         cannot = [c for c in cannot if "font" not in c.lower()] + [f"the font: I can use {', '.join(FONTS)}"]
-    return {"facts": facts, "fonts": fonts, "vision": vision, "styles": styles, "new_design": data.get("new_design") is True,
+    who, (back, back_problem) = asked_person(feedback), asked_background(feedback)
+    if back_problem:
+        cannot = [c for c in cannot if not BACK_RE.search(c)] + [back_problem]
+    if who or back:  # read from the reviewer's own words, so what the model guessed about them is dropped
+        data["theme"], data["new_design"] = "", True
+        cannot = [c for c in cannot if not ((back and BACK_RE.search(c)) or (who and PEOPLE_RE.search(c)))]
+    if back and not any(COLOUR_RE.search(c) and not BACK_RE.search(c) for c in _clauses(feedback)):
+        styles = [x for x in ({**x, "color": ""} for x in styles) if x["size"] or x["right"] or x["down"]]  # the colour was for the background
+    return {"facts": facts, "fonts": fonts, "vision": vision, "who": who, "back": back, "styles": styles, "new_design": data.get("new_design") is True,
             "theme": str(data.get("theme") or "").strip()[:80], "cannot": cannot}, i_t, o_t
 
 
@@ -2314,6 +2478,15 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
         print(f"[cert] could not read the feedback: {err}", flush=True)
         return stop("The AI model could not read the request. Please try again.")
     cannot, changed = list(plan["cannot"]), []
+    if plan["back"] and spec.target_design_id:
+        cannot.append(f"{plan['back']} background: this works only when each certificate is its own Canva design (folder mode)")
+        plan["back"] = ""
+        plan["new_design"] = bool(plan["who"])
+    pool = STUDENT_POOL if spec.cert_type == "student" else VOLUNTEER_POOL
+    if plan["who"] and not looks_with(pool, CertSpec.from_dict({**asdict(spec), "who": plan["who"], "avoid_look": spec.look_id}), {}):
+        cannot.append(f"the person: there is no approved design with a {plan['who'][0]} that suits this certificate")
+        plan["who"] = []
+        plan["new_design"] = bool(plan["back"])
     spec.program, spec.about = program or spec.program, about or spec.about
     if plan["new_design"] and spec.about:  # another design must suit the program too
         spec.theme = ""
@@ -2334,7 +2507,7 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
             return stop("; ".join(missing_fields(spec)))
         if target_body(spec) != target_body(old):
             changed.append(f"sentence now reads “{target_body(spec)}”")
-        else:
+        elif not (plan["who"] or plan["back"] or plan["fonts"] or plan["vision"] or plan["styles"] or plan["new_design"]):
             cannot.append("the event details: the certificate already says this, or the Event Type decides it")
     if plan["vision"]:
         if _norm(plan["vision"]) == _norm(spec.vision or STANDARD_VISION):
@@ -2357,17 +2530,26 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                 _, entry = pick_template(spec)
                 if plan["new_design"]:
                     spec.theme, spec.variant, spec.avoid_look, spec.look_id = plan["theme"], 0, old.look_id or "-", ""
-                    only_scene = bool(old.look_id and MIX_DESIGNS and not spec.target_design_id
-                                      and SCENE_ONLY_RE.search(feedback) and not PERSON_RE.search(feedback))
+                    about_back = bool(plan["back"] or SCENE_ONLY_RE.search(feedback))
+                    only_scene = bool(old.look_id and (MIX_DESIGNS or plan["back"]) and not spec.target_design_id and about_back
+                                      and not plan["who"] and (plan["back"] or not PERSON_RE.search(feedback)))
+                    spec.who = plan["who"] or old.who
+                    spec.back_colour = plan["back"] or ("" if about_back else old.back_colour or (old.scene_id[7:] if old.scene_id.startswith("colour:") else ""))
+                    spec.keep_scene = "" if about_back else old.scene_id  # only the person changes: the background stays
                     if only_scene:  # "change the background": the person stays
                         spec.avoid_look, spec.keep_look = "", old.look_id
-                    out = build_preview(sess, spec, name, progress_id, avoid_scene=old.scene_id)
+                    out = build_preview(sess, spec, name, progress_id, avoid_scene="" if spec.keep_scene else old.scene_id)
                     if only_scene and not spec.scene_id:
                         raise CanvaError("no other background could be placed behind this person")
                     txn = out["transaction_id"]
                     if not txn:
                         raise CanvaError("this template type cannot be revised")
-                    changed.append("a new background" if only_scene else "a different design")
+                    if plan["who"]:
+                        changed.append(f"the person is now a {plan['who'][0]}")
+                    if plan["back"]:
+                        changed.append(f"{plan['back']} background")
+                    if not (plan["who"] or plan["back"]):
+                        changed.append("a new background" if only_scene else "a different design")
                     w, h = out["size"]
                     roles = _saved_roles(collect_elements(_read_txn(sess, out["design_id"], txn, ["design_content"], page_index=out["page"]))[0],
                                          out.get("name_locator") or "")
@@ -2418,7 +2600,7 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
         return stop(f"{str(err)[:300]}")
 
     box = name_box(roles, tuple(out["size"]))
-    spec.avoid_look = spec.keep_look = ""
+    spec.avoid_look = spec.keep_look = spec.keep_scene = ""
     STORE.put(job_key, {**out, "status": "done", "spec": asdict(spec), "raw": asdict(spec), "connector_id": connector.get("id"),
                         "transaction_id": "", "name_box": box, "name_locator": roles["name"].locator_id if roles.get("name") else ""})
     dl = " · ".join(f"[download {i + 1}]({u})" for i, u in enumerate(downloads)) or "export link unavailable"
