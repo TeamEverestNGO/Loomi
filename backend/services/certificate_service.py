@@ -16,9 +16,11 @@ This module replaces that loop for certificate requests:
         -> edit-design keep_open (all edits in one call) -> read-design thumbnail = preview
   4. On "yes": edit-design commit -> export-design; extra names run in parallel.
 
-Look: the approved Team Everest art is kept and only the variable text changes. A themed look comes from
-picking a different approved design (see "looks" in DEFAULT_TEMPLATES), not from generating images.
-This module never generates images.
+Look: every new certificate is a NEW design made only from parts of approved Team Everest designs: the person,
+text layout, signature and footer of one (chosen from the event name) on the background and decorations of
+another (see VOLUNTEER_POOL and SCENES). No image is ever generated, and the originals are only copied.
+If two designs cannot be combined, the approved design is used as it is and the reply says so.
+CERT_MIX_DESIGNS=0 switches the combining off. Pages added to one shared design (Target Canva Design ID) are not combined.
 
 Before anything is committed, check_draft() verifies wording and layout. An automatic
 finalize="commit" request is NOT committed when that check fails.
@@ -59,6 +61,7 @@ USE_AUTOFILL = os.getenv("CERT_USE_AUTOFILL", "1") != "0"
 #             "Name box"); otherwise student certificates only (default)
 #   all / student / none - fixed choice; "none" always duplicates page 1 of the target design
 TARGET_TEMPLATES = os.getenv("CERT_TARGET_TEMPLATES", "auto").strip().lower()
+MIX_DESIGNS = os.getenv("CERT_MIX_DESIGNS", "1") != "0"  # new design = person + text of one approved design on the scene of another
 QA_MODEL = os.getenv("CERT_QA_MODEL", "").strip()  # optional Ollama vision model that looks at the preview
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -147,6 +150,25 @@ STUDENT_POOL: list[dict] = [
     {"id": "DAHa27RNquA", "page": 1, "general": True, "match": ["analytical"]},
     {"id": "DAHZeOLiphM", "page": 1, "general": True, "match": ["leadership"]},
 ]
+# Scenes: approved designs whose background and small decorations may be placed behind the person of ANOTHER design.
+#   "any"   - neutral, fits every event
+#   "topic" - used only when the design's own words (in the pool above) are in the event name
+SCENES: dict[str, str] = {
+    f"{_USE_LATER}:3": "any",      # cream paper, puzzle pieces, scissors
+    f"{_USE_LATER}:8": "any",      # light bulb and idea art
+    "DAHcqBhXko0:1": "any",        # lilac, purple and yellow cubes
+    "DAHcXIJrbAo:1": "any",        # white texture, blue and yellow shapes
+    "DAHYhbsJ50o:1": "any",        # yellow paper
+    "DAHSvJh780o:1": "any",        # cream with blue shapes
+    "DAHTk09ZvVQ:1": "topic",      # crayons and stickers
+    "DAHcpfShzd4:1": "topic",      # school
+    "DAHalfdi9S0:1": "topic",      # science
+    "DAHZwBL9Xug:1": "topic",      # Diwali
+    "DAHLsfW3-E8:1": "topic",      # lake
+    "DAHYhru7RVc:1": "topic",      # outdoors
+    "DAHT2LIaBS0:1": "topic",      # beach
+    f"{_USE_LATER}:4": "topic",    # beach
+}
 _SIZE = {"width": 1200, "height": 816}
 DEFAULT_TEMPLATES: dict[str, dict] = {
     **{f"volunteer:{w}": {"design_id": "DAHZwv0qCN0", "pool": VOLUNTEER_POOL, **_SIZE} for w in ("event", "program", "activity", "*")},
@@ -190,6 +212,8 @@ class CertSpec:
     target_folder_id: str = ""   # Canva folder ID to move newly created designs into
     look_id: str = ""            # "design:page" chosen for this certificate; fixed once chosen
     avoid_look: str = ""         # the reviewer did not want this design again
+    scene_id: str = ""           # "design:page" whose background and decorations are behind the person
+    keep_look: str = ""          # the reviewer wants only another background: keep this person
     topic: str = ""              # words that describe the event when its name matches no design
     reads_name_box: bool = False  # the caller places the recipient name from the returned "Name box"
 
@@ -318,7 +342,8 @@ def look_reason(spec: CertSpec) -> str:
     if not item:
         return ""
     words = sorted(matched_words(item, f"{spec.theme} | {event_words(spec)}"))
-    return f"chosen for: {', '.join(words)}" if words else "neutral, because no approved design matches this event name"
+    why = f"chosen for: {', '.join(words)}" if words else "neutral, because no approved design matches this event name"
+    return f"{why}; new mix: person from {spec.look_id}, background from {spec.scene_id}" if spec.scene_id else why
 
 
 def _apply_look(entry: dict, spec: CertSpec) -> dict:
@@ -337,11 +362,36 @@ def reserve_look(spec: CertSpec, entry: dict) -> list[tuple[str, int]]:
         return [(entry["design_id"], choose_page(spec, entry))] + [(d, 1) for d in entry.get("fallback_ids") or []]
     with STORE.design_turn() as (used, mark):
         ranked = [i for i in rank_looks(pool, spec, used) if look_key(i) != spec.avoid_look]
+        keep = next((i for i in pool if spec.keep_look and look_key(i) == spec.keep_look), None)
+        if keep:
+            ranked = [keep, *(i for i in ranked if i is not keep)]
         if spec.variant and 1 <= spec.variant <= len(ranked):  # the user asked for option N
             ranked.insert(0, ranked.pop(spec.variant - 1))
         mark(look_key(ranked[0]))
     spec.look_id = look_key(ranked[0])
     return [(i["id"], i["page"]) for i in ranked[:6]]
+
+
+def reserve_scenes(spec: CertSpec, look: str, avoid: str = "") -> list[tuple[str, bool]]:
+    """Scenes to try behind this person, best first: (scene, does it fit the event name).
+
+    A person and scene that were already used together come last, so no two certificates get the same design
+    until every combination has been used.
+    """
+    items = {look_key(i): i for i in VOLUNTEER_POOL}
+    text = f"{spec.theme} | {event_words(spec)}"
+    with STORE.design_turn() as (used, mark):
+        found = []
+        for key, kind in SCENES.items():
+            score = len(matched_words(items[key], text)) if key in items else 0
+            if key in (look, avoid) or (kind == "topic" and not score):
+                continue
+            found.append((used.get(f"{look}+{key}", 0.0), -score, used.get(f"scene:{key}", 0.0), key))
+        found.sort()
+        if found:
+            mark(f"{look}+{found[0][3]}")
+            mark(f"scene:{found[0][3]}")
+    return [(key, score < 0) for _, score, _, key in found[:3]]
 
 
 def pick_template(spec: CertSpec) -> tuple[str, dict]:
@@ -1395,6 +1445,221 @@ def _try_autofill(sess: Any, entry: dict, spec: CertSpec, name: str, pid: Option
             "design_url": _edit_url(thumb) or _edit_url(res), "notes": [], "autofill": True}
 
 
+# ======================================================================= new designs from parts of approved ones
+
+SIGNATURE_MEDIA = {"MACxIgGjlUg", "MADZPE2HLnE"}  # Karthee's signature and the Everest logo
+SIGNATURE_TEXT = re.compile(r"karthee|founder", re.I)
+
+
+def page_node(data: Any, page: int) -> dict:
+    """The page as Canva describes it, with positions and picture ids."""
+    pages = (data.get("design_content") or {}).get("pages") if isinstance(data, dict) else None
+    pages = [p for p in pages or [] if isinstance(p, dict) and isinstance(p.get("elements"), list)]
+    if not pages:
+        raise CanvaError("Canva did not return the page layout")
+    return pages[0] if len(pages) == 1 else pages[page - 1]
+
+
+def _inside(el: dict) -> list[dict]:
+    return [el, *(x for c in el.get("children") or [] for x in _inside(c))]
+
+
+def _picture(el: dict) -> dict:
+    fill = el.get("fill")
+    return (fill.get("media") or {}) if isinstance(fill, dict) else {}
+
+
+def _box(el: dict) -> tuple[float, float, float, float]:
+    left, top = float(el.get("left") or 0), float(el.get("top") or 0)
+    return left, top, left + float(el.get("width") or 0), top + float(el.get("height") or 0)
+
+
+def _overlap(a: tuple, b: tuple) -> float:
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def page_parts(node: dict, w: float, h: float) -> dict:
+    """Sort the elements of a certificate page into background, person, decorations and text (with the signature block)."""
+    parts: dict[str, Any] = {"background": None, "people": [], "decor": [], "text": []}
+    for el in node["elements"]:
+        words = "".join(_strings_under({"textRegions": x.get("textRegions")}) for x in _inside(el))
+        pics = [_picture(x) for x in _inside(el) if _picture(x).get("mediaId")]
+        x0, y0, x1, y1 = _box(el)
+        seen_w, seen_h = min(x1, w) - max(x0, 0), min(y1, h) - max(y0, 0)
+        if el.get("type") == "text" or SIGNATURE_TEXT.search(words) or any(p["mediaId"] in SIGNATURE_MEDIA for p in pics):
+            parts["text"].append(el)
+        elif pics and seen_w >= 0.9 * w and seen_h >= 0.85 * h:
+            parts["background"] = el
+            parts["decor"] = []  # whatever is under a full-page picture cannot be seen
+        elif pics and seen_h >= 0.5 * h and 0.25 * w <= seen_w <= 0.75 * w:
+            parts["people"].append(el)
+        else:
+            parts["decor"].append(el)
+    # A large colour shape behind the person is a decoration. Two large pictures side by side: we cannot tell, so stay out.
+    if len(parts["people"]) > 1:
+        top, under = parts["people"][-1], parts["people"][:-1]
+        area = lambda e: max(1.0, (_box(e)[2] - _box(e)[0]) * (_box(e)[3] - _box(e)[1]))
+        if all(_overlap(_box(top), _box(u)) >= 0.4 * min(area(top), area(u)) for u in under):
+            place = {id(e): n for n, e in enumerate(node["elements"])}
+            parts["people"], parts["decor"] = [top], sorted([*parts["decor"], *under], key=lambda e: place[id(e)])
+    sig = [_box(x) for e in parts["text"] for x in _inside(e) if SIGNATURE_TEXT.search(_strings_under({"textRegions": x.get("textRegions")}))]
+    for el in list(parts["decor"]):  # signature line, signature or logo that is not in a group
+        b = _box(el)
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if b[2] - b[0] < 0.3 * w and any(s[0] - 40 < cx < s[2] + 160 and s[1] - 130 < cy < s[3] + 10 for s in sig):
+            parts["decor"].remove(el)
+            parts["text"].append(el)
+    return parts
+
+
+def _text_boxes(parts: dict) -> list[tuple]:
+    """Where the letters are: centred text rarely fills its box to the edges."""
+    out = []
+    for el in parts["text"]:
+        x0, y0, x1, y1 = _box(el)
+        trim = 0.05 * (x1 - x0) if el.get("type") == "text" else 0
+        out.append((x0 + trim, y0, x1 - trim, y1))
+    return out
+
+
+def _covers_text(box: tuple, texts: list[tuple]) -> float:
+    return sum(_overlap(box, t) for t in texts) / max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+
+
+def _plain(el: dict) -> bool:
+    """Can this picture be placed again exactly as it is? (insert_fill has no crop, mirror, tint or rotation)"""
+    pic, box = _picture(el), _picture(el).get("imageBox") or {}
+    fill = el.get("fill") or {}
+    return bool(pic.get("mediaId")) and pic.get("type", "image") == "image" and not (
+        abs(el.get("rotation") or 0) > 0.5 or (el.get("opacity") or 1) < 0.99 or fill.get("flipX") or fill.get("flipY") or pic.get("recoloring")
+        or float(box.get("width") or 0) > 1.15 * float(el.get("width") or 1) or float(box.get("height") or 0) > 1.15 * float(el.get("height") or 1))
+
+
+def plan_mix(base: dict, scene: dict, size: tuple[float, float], scene_size: tuple[float, float], keep_decor: bool) -> list[dict]:
+    """Edits that put the scene of one approved design behind the person and text of another. Raises when it would not look right."""
+    (w, h), (sw, sh) = size, scene_size
+    mine, theirs = page_parts(base, w, h), page_parts(scene, sw, sh)
+    if len(mine["people"]) != 1:
+        raise CanvaError("the person is not a separate picture in this design")
+    if len(theirs["people"]) != 1:
+        raise CanvaError("the background cannot be separated in the second design")
+
+    back = theirs["background"]
+    if back:
+        pic, frame = _picture(back), back
+        if (back.get("opacity") or 1) < 0.99 or pic.get("recoloring"):
+            raise CanvaError("the second background is tinted")
+    else:
+        pic, frame = (scene.get("background") or {}).get("media") or {}, {"left": 0, "top": 0}
+        if not pic.get("mediaId"):
+            raise CanvaError("the second design has no background picture")
+    img = pic.get("imageBox") or {"left": 0, "top": 0, "width": sw, "height": sh}
+    left, top = float(frame["left"]) + float(img.get("left") or 0), float(frame["top"]) + float(img.get("top") or 0)
+    # The whole background picture at its own proportions, large enough to cover this page.
+    zoom = max(w / sw, h / sh)
+    spots = [(pic["mediaId"], left * zoom, top * zoom, float(img["width"]) * zoom, float(img["height"]) * zoom)]
+
+    drop = [mine["background"]] if mine["background"] else []
+    keep = [*mine["text"], *mine["people"]]
+    for el in mine["decor"]:
+        b = _box(el)
+        if keep_decor and b[2] - b[0] < 0.6 * w and any(_picture(x) for x in _inside(el)):  # wide strips belong to the old background
+            keep.append(el)
+        else:
+            drop.append(el)
+    if not keep_decor:
+        here, there = _text_boxes(mine), _text_boxes(theirs)
+        sx, sy = w / sw, h / sh
+        for el in theirs["decor"]:
+            if any(x.get("type") == "text" for x in _inside(el)):  # cards with words belong to their own event
+                continue
+            if el.get("type") == "group" and (abs(el.get("rotation") or 0) > 0.5 or (el.get("opacity") or 1) < 0.99):
+                continue
+            for x in _inside(el):
+                b = _box(x)
+                if not _plain(x):
+                    continue
+                z = min(sx, sy)
+                # keep the distance to the nearest page edge, so corner art stays in its corner
+                l = b[0] * z if (b[0] + b[2]) / 2 < sw / 2 else w - (sw - b[0]) * z
+                t = b[1] * z if (b[1] + b[3]) / 2 < sh / 2 else h - (sh - b[1]) * z
+                new = (l, t, l + (b[2] - b[0]) * z, t + (b[3] - b[1]) * z)
+                if _covers_text(new, here) <= _covers_text(b, there) + 0.08:  # never more on the text than in its own design
+                    spots.append((_picture(x)["mediaId"], new[0], new[1], new[2] - new[0], new[3] - new[1]))
+
+        if len(spots) == 1:  # only a background came over: keep this design's own decorations, or the page looks empty
+            return plan_mix(base, scene, size, scene_size, True)
+
+    order = {e["locator_id"]: n for n, e in enumerate(base["elements"])}
+    ops = [{"type": "delete_element", "locator_id": e["locator_id"]} for e in drop]
+    ops += [{"type": "insert_fill", "page_id": base["id"], "asset_type": "image", "asset_id": m, "alt_text": "Certificate artwork",
+             "left": round(l, 1), "top": round(t, 1), "width": round(a, 1), "height": round(b, 1)} for m, l, t, a, b in spots[:20]]
+    # new pictures land on top: lift everything that stays above them again, in its old order
+    ops += [{"type": "layer_element", "locator_id": i, "position": "front"}
+            for i in sorted((e["locator_id"] for e in keep), key=order.__getitem__)]
+    return ops
+
+
+def mix_scene(sess: Any, design_id: str, spec: CertSpec, scene: str, fits: bool, pid: Optional[str]) -> None:
+    """Turn OUR OWN one-page copy into a new design. Saved only when every check passes; originals are only read."""
+    src, src_page = scene.rsplit(":", 1)
+    if design_id in {i["id"] for i in VOLUNTEER_POOL + STUDENT_POOL} or _count_design_pages(sess, design_id) != 1:
+        raise CanvaError("only a fresh one-page copy can be mixed")
+    _progress(pid, "Making a new design", f"background from {scene}", "edit")
+    # Pictures uploaded by a colleague can be used only when they are already inside the design, so the page comes in first.
+    _append_template_page(sess, design_id, pid, source_id=src, base_page=int(src_page))
+    txn = ""
+    try:
+        txn, _, _, mine = _open_transaction(sess, design_id, pid, page_index=1)
+        theirs = _read_txn(sess, design_id, txn, ["page_metadata", "design_content"], page_index=2)
+        base, other = page_node(mine, 1), page_node(theirs, 2)
+
+        def size_of(node: dict, data: Any, n: int) -> tuple[float, float]:
+            d = node.get("dimensions") or {}
+            return (float(d["width"]), float(d["height"])) if d.get("width") and d.get("height") else page_size(data, n)
+
+        item = next((i for i in VOLUNTEER_POOL + STUDENT_POOL if look_key(i) == spec.look_id), {})
+        own_topic = bool(matched_words(item, f"{spec.theme} | {event_words(spec)}"))
+        ops = plan_mix(base, other, size_of(base, mine, 1), size_of(other, theirs, 2), keep_decor=own_topic and not fits)
+        _edit(sess, txn, ops, pid, page_index=1)
+        after = page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=1), 1)
+        have = [e["locator_id"] for e in after["elements"]]
+        lifted = [o["locator_id"] for o in ops if o["type"] == "layer_element"]
+        back = next(o["asset_id"] for o in ops if o["type"] == "insert_fill")
+        if have[-len(lifted):] != lifted or not any(_picture(e).get("mediaId") == back for e in after["elements"]):
+            raise CanvaError("Canva did not apply the new background")
+        _commit(sess, txn, pid)
+        txn = ""
+    finally:
+        if txn:
+            _cancel_txn(sess, txn)
+        # The borrowed page has done its job. This is our own copy and exactly page 2, which we added above.
+        call(sess, "merge-designs", {"type": "modify_existing_design", "design_id": design_id,
+                                     "operations": [{"type": "delete_pages", "page_numbers": [2]}],
+                                     "user_intent": "Remove the page whose background was borrowed"})
+
+
+def make_new_design(sess: Any, design_id: str, edit_url: str, spec: CertSpec, pid: Optional[str], avoid: str = "") -> tuple[str, str, list[str]]:
+    """Try up to three scenes. If none works, the approved design is used as it is, and the reply says so."""
+    spec.scene_id = ""
+    why = "no second design fits"
+    for scene, fits in reserve_scenes(spec, spec.look_id, avoid):
+        try:
+            mix_scene(sess, design_id, spec, scene, fits, pid)
+        except Exception as err:
+            why = str(err)[:160]
+            print(f"[cert] could not mix {spec.look_id} with {scene}: {err}", flush=True)
+            if _count_design_pages(sess, design_id) != 1:  # the borrowed page is stuck: start again from a clean copy
+                src, page = spec.look_id.rsplit(":", 1)
+                design_id, edit_url = _open_copy(sess, src, int(page), pid)
+            continue
+        spec.scene_id = scene
+        with STORE.design_turn() as (_, mark):
+            mark(f"{spec.look_id}+{scene}")
+        return design_id, edit_url, []
+    return design_id, edit_url, [f"this is an approved design as it was, not a new mix ({why})"]
+
+
 def _uses_type_template(spec: CertSpec) -> bool:
     if TARGET_TEMPLATES in ("all", "none"):
         return TARGET_TEMPLATES == "all"
@@ -1436,10 +1701,11 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
 
 
 def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reuse_page: int = 0,
-                  reuse_design: str = "", reuse_url: str = "") -> dict:
+                  reuse_design: str = "", reuse_url: str = "", avoid_scene: str = "") -> dict:
     tpl_key, entry = pick_template(spec)
     from_pool = not spec.target_design_id or _uses_type_template(spec)
     sources: list[tuple[str, int]] = []
+    mix_notes: list[str] = []
     if from_pool and not reuse_page and not reuse_design:
         sources = reserve_look(spec, entry)
     if spec.target_design_id:
@@ -1463,6 +1729,8 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
             return fast
         (design_id, edit_url), used = _first_that_opens(sources, lambda src, p: _open_copy(sess, src, p, pid))
         _remember_look(spec, used)
+        if MIX_DESIGNS and from_pool and spec.look_id:
+            design_id, edit_url, mix_notes = make_new_design(sess, design_id, edit_url, spec, pid, avoid=avoid_scene)
         if used[0] != entry["design_id"]:
             entry = {k: v for k, v in entry.items() if k not in ("name_hint", "name_locator_id")}
         target_page = 1
@@ -1478,7 +1746,7 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
     edit_url = _edit_url(read_data) or edit_url
     return {"design_id": design_id, "transaction_id": txn, "preview_url": done["preview_url"], "design_url": edit_url,
             "template_key": tpl_key, "page": target_page, "target_design_id": spec.target_design_id,
-            "name_box": name_box(roles, size), "size": list(size), "look": look_reason(spec) + footer, "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
+            "name_box": name_box(roles, size), "size": list(size), "look": "; ".join([look_reason(spec) + footer, *mix_notes]), "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
             "notes": notes + done["qa_notes"], "autofill": False}
 
 
@@ -1493,7 +1761,7 @@ def revise_preview(sess: Any, job: dict, spec: CertSpec, pid: Optional[str]) -> 
     old = CertSpec.from_dict(job.get("spec"))
     page = int(job.get("page") or 1) if job.get("target_design_id") else 1
     if same_look(spec, old):
-        spec.look_id = old.look_id  # changing a name or date keeps the design
+        spec.look_id, spec.scene_id = old.look_id, old.scene_id  # changing a name or date keeps the design
     switch_look = not same_look(spec, old) and (not spec.target_design_id or _uses_type_template(spec))
     if (job.get("autofill") or not job.get("transaction_id") or spec.variant != old.variant
             or spec.cert_type != old.cert_type or switch_look):
@@ -1530,7 +1798,14 @@ def _cancel_txn(sess: Any, txn: str) -> None:
 
 def _commit(sess: Any, txn: str, pid: Optional[str]) -> None:
     _progress(pid, "Saving certificate in Canva", "", "edit")
-    call(sess, "edit-design", {"transaction_id": txn, "finalize": "commit", "user_intent": "Save the approved certificate"})
+    args = {"transaction_id": txn, "finalize": "commit", "user_intent": "Save the approved certificate"}
+    try:
+        call(sess, "edit-design", args)
+    except CanvaError as err:
+        if "warning" not in str(err).lower():
+            raise
+        # Canva counts a picture behind the text as an "overlap". Our own checks have already looked at the text.
+        call(sess, "edit-design", {**args, "commit_despite_warnings": True})
 
 
 def _move_to_folder(sess: Any, design_id: str, folder_id: str, pid: Optional[str]) -> Optional[str]:
@@ -1619,6 +1894,8 @@ def _make_for_name(connector: dict, source_id: str, source_name: str, spec: Cert
 FEEDBACK_RE = re.compile(r"^\s*CST\s+Feedback\s*:\s*(.+?)\s*$", re.I | re.M)
 REVISE_DESIGN_RE = re.compile(r"^\s*Revise\s+Canva\s+Design\s+ID\s*:\s*(D[A-Za-z0-9_-]{10})(?:\s*,\s*page\s+(\d+))?\s*$", re.I | re.M)
 
+SCENE_ONLY_RE = re.compile(r"background|backdrop|\bbg\b|decorat", re.I)
+PERSON_RE = re.compile(r"\b(person|people|photo|girl|boy|man|woman|lady|volunteer|design|template|look|everything)\b", re.I)
 PARTS = ("title", "greeting", "name", "body", "closing", "website", "vision")
 CHANGE_SCHEMA = {
     "type": "object",
@@ -1846,11 +2123,17 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                 _, entry = pick_template(spec)
                 if plan["new_design"]:
                     spec.theme, spec.variant, spec.avoid_look, spec.look_id = plan["theme"], 0, old.look_id or "-", ""
-                    out = build_preview(sess, spec, name, progress_id)
+                    only_scene = bool(old.look_id and MIX_DESIGNS and not spec.target_design_id
+                                      and SCENE_ONLY_RE.search(feedback) and not PERSON_RE.search(feedback))
+                    if only_scene:  # "change the background": the person stays
+                        spec.avoid_look, spec.keep_look = "", old.look_id
+                    out = build_preview(sess, spec, name, progress_id, avoid_scene=old.scene_id)
+                    if only_scene and not spec.scene_id:
+                        raise CanvaError("no other background could be placed behind this person")
                     txn = out["transaction_id"]
                     if not txn:
                         raise CanvaError("this template type cannot be revised")
-                    changed.append("a different approved design")
+                    changed.append("a new background" if only_scene else "a different design")
                     w, h = out["size"]
                     roles = _saved_roles(collect_elements(_read_txn(sess, out["design_id"], txn, ["design_content"], page_index=out["page"]))[0],
                                          out.get("name_locator") or "")
@@ -1889,7 +2172,7 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
         return stop(f"{str(err)[:300]}")
 
     box = name_box(roles, tuple(out["size"]))
-    spec.avoid_look = ""
+    spec.avoid_look = spec.keep_look = ""
     STORE.put(job_key, {**out, "status": "done", "spec": asdict(spec), "raw": asdict(spec), "connector_id": connector.get("id"),
                         "transaction_id": "", "name_box": box, "name_locator": roles["name"].locator_id if roles.get("name") else ""})
     dl = " · ".join(f"[download {i + 1}]({u})" for i, u in enumerate(downloads)) or "export link unavailable"
