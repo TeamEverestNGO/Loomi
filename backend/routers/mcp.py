@@ -178,8 +178,15 @@ def start_connector_oauth(
     if not is_admin and saved.get("user_id") not in (None, user["id"]):
         raise HTTPException(status_code=403, detail="Access denied")
 
+    origin_url = (request.headers.get("origin") or request.headers.get("referer") or "").strip()
+    origin_parsed = urlparse(origin_url) if origin_url else None
     raw_proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip().lower()
     raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    if origin_parsed and origin_parsed.scheme in ("http", "https") and origin_parsed.netloc:
+        origin_host = origin_parsed.hostname or ""
+        if origin_parsed.scheme == "https" or (raw_proto != "https" and origin_host.lower() not in ("localhost", "127.0.0.1", "[::1]")):
+            raw_proto = origin_parsed.scheme
+            raw_host = origin_parsed.netloc
     hostname, _, port = raw_host.partition(":")
     is_local_host = hostname.lower() in ("localhost", "127.0.0.1", "[::1]")
     # Providers like Canva reject plain HTTP on LAN IPs (192.168.x.x); fall back to localhost loopback URI.

@@ -161,6 +161,7 @@ class CertSpec:
     target_design_id: str = ""   # existing Canva design ID to append a page into (instead of copy-design)
     target_folder_id: str = ""   # Canva folder ID to move newly created designs into
     look_id: str = ""            # "design:page" chosen for this certificate; fixed once chosen
+    avoid_look: str = ""         # the reviewer did not want this design again
     reads_name_box: bool = False  # the caller places the recipient name from the returned "Name box"
 
     @classmethod
@@ -272,7 +273,7 @@ def reserve_look(spec: CertSpec, entry: dict) -> list[tuple[str, int]]:
     if not pool or entry.get("design_id") not in {i["id"] for i in pool}:
         return [(entry["design_id"], choose_page(spec, entry))] + [(d, 1) for d in entry.get("fallback_ids") or []]
     with STORE.design_turn() as (used, mark):
-        ranked = rank_looks(pool, spec, used)
+        ranked = [i for i in rank_looks(pool, spec, used) if look_key(i) != spec.avoid_look]
         if spec.variant and 1 <= spec.variant <= len(ranked):  # the user asked for option N
             ranked.insert(0, ranked.pop(spec.variant - 1))
         mark(look_key(ranked[0]))
@@ -1017,7 +1018,8 @@ For "revise", fill only the fields the user wants changed and leave the rest emp
 Never guess missing facts: leave them empty."""
 
 
-def _llm_json(cfg: dict, system: str, messages: list[dict]) -> tuple[dict, int, int]:
+def _llm_json(cfg: dict, system: str, messages: list[dict], schema: Optional[dict] = None) -> tuple[dict, int, int]:
+    schema = schema or SPEC_SCHEMA
     model = SPEC_MODEL or cfg.get("chosen") or OLLAMA_PROMPT_MODEL
     cloud = None if SPEC_MODEL else cfg.get("cloud_cfg")
     msgs = [{"role": "system", "content": system}] + messages
@@ -1026,7 +1028,7 @@ def _llm_json(cfg: dict, system: str, messages: list[dict]) -> tuple[dict, int, 
 
         oai = OpenAI(base_url=cloud["endpoint_url"].strip(), api_key=(cloud.get("api_key") or "none").strip() or "none", timeout=60)
         attempts = [
-            {"response_format": {"type": "json_schema", "json_schema": {"name": "cert_spec", "schema": SPEC_SCHEMA}}},
+            {"response_format": {"type": "json_schema", "json_schema": {"name": "cert_spec", "schema": schema}}},
             {"response_format": {"type": "json_object"}},
             {},
         ]
@@ -1045,7 +1047,7 @@ def _llm_json(cfg: dict, system: str, messages: list[dict]) -> tuple[dict, int, 
         f"{OLLAMA_URL}/api/chat",
         json={
             "model": model, "stream": False, "think": False, "keep_alive": "30m",
-            "format": "json" if is_ollama_cloud else SPEC_SCHEMA,  # Ollama cloud has no schema-constrained output
+            "format": "json" if is_ollama_cloud else schema,  # Ollama cloud has no schema-constrained output
             "options": {"temperature": 0, "num_ctx": 8192},
             "messages": msgs,
         },
@@ -1270,7 +1272,7 @@ def _edit(sess: Any, txn: str, ops: list[dict], pid: Optional[str], page_index: 
 
 def plan_theme_ops(spec: CertSpec, roles: dict[str, El]) -> list[dict]:
     """Title colour when the user asks for a look in chat. Artwork always comes from the approved design."""
-    if roles.get("title") and spec.theme and not spec.target_design_id:
+    if roles.get("title") and spec.theme and not spec.target_design_id and not spec.avoid_look:
         return [{"type": "format_text", "locator_id": roles["title"].locator_id, "formatting": {"color": accent_for(spec)}}]
     return []
 
@@ -1397,7 +1399,7 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
     edit_url = _edit_url(read_data) or edit_url
     return {"design_id": design_id, "transaction_id": txn, "preview_url": done["preview_url"], "design_url": edit_url,
             "template_key": tpl_key, "page": target_page, "target_design_id": spec.target_design_id,
-            "name_box": name_box(roles), "name_font": roles["name"].font_size, "problems": done["problems"],
+            "name_box": name_box(roles), "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
             "notes": notes + done["qa_notes"], "autofill": False}
 
 
@@ -1433,7 +1435,7 @@ def revise_preview(sess: Any, job: dict, spec: CertSpec, pid: Optional[str]) -> 
     theme_ops = plan_theme_ops(spec, roles) if spec.theme != old.theme else []
     notes += apply_edits(sess, job["transaction_id"], text_ops, theme_ops, pid, page_index=page)
     done = finish_draft(sess, job["design_id"], job["transaction_id"], roles, spec, entry, name, page, pid)
-    kept = ("design_id", "transaction_id", "design_url", "template_key", "page", "target_design_id", "name_box", "name_font")
+    kept = ("design_id", "transaction_id", "design_url", "template_key", "page", "target_design_id", "name_box", "name_locator", "name_font")
     return {**{k: job.get(k) for k in kept}, "preview_url": done["preview_url"], "problems": done["problems"],
             "notes": notes + done["qa_notes"], "autofill": False}
 
@@ -1526,6 +1528,297 @@ def _make_for_name(connector: dict, source_id: str, source_name: str, spec: Cert
         return {"name": name, "design_id": new_id, "design_url": edit_url or _edit_url(data), "downloads": urls}
 
 
+# ======================================================================= changes asked by the CST reviewer
+
+FEEDBACK_RE = re.compile(r"^\s*CST\s+Feedback\s*:\s*(.+?)\s*$", re.I | re.M)
+REVISE_DESIGN_RE = re.compile(r"^\s*Revise\s+Canva\s+Design\s+ID\s*:\s*(D[A-Za-z0-9_-]{10})(?:\s*,\s*page\s+(\d+))?\s*$", re.I | re.M)
+
+PARTS = ("title", "greeting", "name", "body", "closing", "website", "vision")
+CHANGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "work_name": {"type": "string"}, "start_date": {"type": "string"}, "end_date": {"type": "string"},
+        "word": {"type": "string", "enum": ["program", "event", "activity", ""]},
+        "new_design": {"type": "boolean"}, "theme": {"type": "string"},
+        "styles": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "part": {"type": "string", "enum": list(PARTS)}, "size_percent": {"type": "integer"}, "color": {"type": "string"},
+                "move_right": {"type": "integer"}, "move_down": {"type": "integer"}},
+            "required": ["part", "size_percent", "color", "move_right", "move_down"]}},
+        "cannot_do": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["work_name", "start_date", "end_date", "word", "new_design", "theme", "styles", "cannot_do"],
+}
+CHANGE_SYSTEM = """A reviewer looked at a finished Team Everest certificate and asked for changes. Turn the request into JSON only.
+Today is {today}. The certificate now says: {body}
+Do only what the reviewer asked. Leave everything else empty, 0 or false.
+- work_name, start_date, end_date (YYYY-MM-DD), word: the corrected value, only when the reviewer says that fact is wrong. For a new date range give both dates.
+- styles: size, colour or position of one text part. Parts: "title" (Thank you for Volunteering / Certificate of Appreciation), "greeting" (dear),
+  "name" (the recipient's name), "body" (the sentence with the event name and the dates; the event name is part of it), "closing" (We thank and appreciate your efforts),
+  "website", "vision".
+  size_percent: 115 = a little larger, 130 = much larger, 85 = smaller, 0 = no change. color: #RRGGBB, or empty for no change.
+  move_right / move_down: pixels on a 1200 x 816 page, negative = left / up, a small move is 20.
+- new_design: true only when the reviewer wants another background, picture, person or look. theme: the look they asked for in a few words.
+- cannot_do: each request that none of the fields above can do (changing the logo or signature, fixed wording such as the title, adding new text or
+  pictures, bold or fonts), in the reviewer's words. Also list a request here when it is unclear what they want.
+Never drop a request silently: every request goes into a field or into cannot_do."""
+
+
+def plan_changes(cfg: dict, feedback: str, body: str) -> tuple[dict, int, int]:
+    """One small model call: the reviewer's words -> a fixed list of changes. Raises when the answer is unusable."""
+    data, i_t, o_t = _llm_json(cfg, CHANGE_SYSTEM.format(today=date.today().isoformat(), body=body),
+                               [{"role": "user", "content": f"Reviewer's request:\n{feedback}"}], CHANGE_SCHEMA)
+    if not isinstance(data, dict) or not any(k in data for k in CHANGE_SCHEMA["properties"]):
+        raise RuntimeError("the model did not return a list of changes")
+
+    def num(v: Any, low: int, high: int) -> int:
+        try:
+            return max(low, min(high, int(v)))
+        except (TypeError, ValueError):
+            return 0
+
+    cannot = [str(x).strip()[:160] for x in data.get("cannot_do") or [] if str(x).strip()]
+    styles = []
+    for s in data.get("styles") or []:
+        if not isinstance(s, dict) or s.get("part") not in PARTS:
+            continue
+        size, color = num(s.get("size_percent"), 0, 160), str(s.get("color") or "").strip()
+        item = {"part": s["part"], "size": max(60, size) if size and size != 100 else 0,
+                "color": color.upper() if re.fullmatch(r"#[0-9a-fA-F]{6}", color) else "",
+                "right": num(s.get("move_right"), -300, 300), "down": num(s.get("move_down"), -300, 300)}
+        if item["part"] == "name" and (item["size"] or item["color"]):
+            cannot.append("size or colour of the recipient's name (change it in the TE-Certificate designer, which prints the name)")
+            item.update(size=0, color="")
+        if item["size"] or item["color"] or item["right"] or item["down"]:
+            styles.append(item)
+    facts = {}
+    for key in ("start_date", "end_date"):
+        raw = str(data.get(key) or "").strip()
+        if raw and not parse_date(raw):
+            cannot.append(f"the date “{raw}”, which I could not read")
+        elif raw:
+            facts[key] = parse_date(raw).isoformat()
+    if str(data.get("work_name") or "").strip():
+        facts["work_name"] = str(data["work_name"]).strip()[:120]
+    if data.get("word") in ("program", "event", "activity"):
+        facts["word"] = data["word"]
+    return {"facts": facts, "styles": styles, "new_design": data.get("new_design") is True,
+            "theme": str(data.get("theme") or "").strip()[:80], "cannot": cannot}, i_t, o_t
+
+
+def _saved_roles(els: list[El], name_loc: str) -> dict[str, El]:
+    """Roles on a certificate we saved: its name box is blank, so find it by its stored id or its place on the page."""
+    roles = assign_roles(els)
+    texts = [e for e in els if e.kind == "text"]
+    taken = {e.locator_id for r, e in roles.items() if r != "name"}
+    hit = next((e for e in texts if name_loc and e.locator_id == name_loc), None)
+    if not hit and roles.get("greeting") and roles.get("body"):
+        top, bottom = roles["greeting"].top, roles["body"].top
+        hit = next((e for e in texts if not e.text.strip() and e.locator_id not in taken and top < e.top < bottom), None)
+    if hit:
+        roles["name"] = hit
+    return roles
+
+
+PAGE_W = 1200.0
+
+
+def _style_ops(el: El, st: dict, share: float) -> list[dict]:
+    ops: list[dict] = []
+    if st["size"] and el.font_size:
+        ops.append({"type": "format_text", "locator_id": el.locator_id,
+                    "formatting": {"fontSize": round(el.font_size * (1 + (st["size"] / 100 - 1) * share), 1)}})
+    left, wider = el.left, 0.0
+    if ops and st["size"] > 100 and st["part"] not in ("body", "name") and el.width:
+        # one-line texts fill their box, so give the bigger text a wider box around the same centre
+        wider = round(min(PAGE_W - 40, max(el.width, el.width * (1 + (st["size"] / 100 - 1) * share))), 1)
+        left = max(20.0, min(el.left - (wider - el.width) / 2, PAGE_W - 20 - wider))
+        ops.insert(0, {"type": "resize_element", "locator_id": el.locator_id, "width": wider})
+    if wider or st["right"] or st["down"]:
+        ops.append({"type": "position_element", "locator_id": el.locator_id,
+                    "left": round(left + st["right"] * share, 1), "top": round(el.top + st["down"] * share, 1)})
+    return ops
+
+
+def _apply_styles(sess: Any, design_id: str, txn: str, page: int, roles: dict[str, El], styles: list[dict],
+                  w: float, h: float, pid: Optional[str]) -> tuple[list[str], list[str], dict[str, El]]:
+    """Apply each style change. When it makes texts collide, use less of it; when even a little collides, undo it."""
+    done, refused = [], []
+
+    def read() -> dict[str, El]:
+        now = {e.locator_id: e for e in collect_elements(_read_txn(sess, design_id, txn, ["design_content"], page_index=page))[0]}
+        return {r: now.get(e.locator_id, e) for r, e in roles.items()}
+
+    def label(st: dict, share: float) -> str:
+        bits = []
+        if st["size"]:
+            bits.append(f"{abs(round((st['size'] - 100) * share))}% {'larger' if st['size'] > 100 else 'smaller'}")
+        if st["right"] or st["down"]:
+            bits.append("moved")
+        return f"{shown(st)} ({', '.join(bits)})"
+
+    def shown(st: dict) -> str:
+        return "sentence" if st["part"] == "body" else st["part"]
+
+    roles = read()
+    for st in styles:
+        el = roles.get(st["part"])
+        if not el or not (st["color"] or _style_ops(el, st, 1.0)):
+            refused.append(f"{shown(st)}: this text was not found on the design")
+            continue
+        if st["color"]:  # a colour never needs more room
+            _edit(sess, txn, [{"type": "format_text", "locator_id": el.locator_id, "formatting": {"color": st["color"]}}], pid, page_index=page)
+            done.append(f"{shown(st)} (colour {st['color']})")
+        if not _style_ops(el, st, 1.0):
+            continue
+        before = set(layout_problems(_with_blank(roles), w, h))
+        for share in (1.0, 0.66, 0.33):
+            _edit(sess, txn, _style_ops(el, st, share), pid, page_index=page)
+            now = read()
+            if not set(layout_problems(_with_blank(now), w, h)) - before:
+                roles = now
+                done.append(label(st, share))
+                break
+        else:  # put it back
+            undo: list[dict] = []
+            if st["size"] and el.font_size:
+                undo.append({"type": "format_text", "locator_id": el.locator_id, "formatting": {"fontSize": el.font_size}})
+                if el.width:
+                    undo.append({"type": "resize_element", "locator_id": el.locator_id, "width": el.width})
+            if el.width or st["right"] or st["down"]:
+                undo.append({"type": "position_element", "locator_id": el.locator_id, "left": el.left, "top": el.top})
+            _edit(sess, txn, undo, pid, page_index=page)
+            roles = read()
+            refused.append(f"{label(st, 1.0)}: there is no room, it would run into other text or off the page")
+    return done, refused, roles
+
+
+def _with_blank(roles: dict[str, El]) -> dict[str, El]:
+    """The blank name box still needs its space, because the name is printed there later."""
+    n = roles.get("name")
+    if not n or n.text.strip():
+        return roles
+    return {**roles, "name": El(**{**asdict(n), "text": "Name"})}
+
+
+def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, job_key: str, job: Optional[dict],
+                 progress_id: Optional[str]) -> CertResult:
+    """Change a certificate that is already saved in Canva, exactly as the CST reviewer asked."""
+    feedback = FEEDBACK_RE.search(message).group(1)
+    job = job or {}
+    asked = REVISE_DESIGN_RE.search(message)
+    design_id = asked.group(1) if asked else str(job.get("design_id") or "")
+    same_job = bool(job.get("spec")) and job.get("design_id") == design_id
+    page = int((asked and asked.group(2)) or (same_job and job.get("page")) or 1)
+    i_t = o_t = 0
+
+    def stop(why: str) -> CertResult:
+        return CertResult(f"Revision: failed\n**Not changed:** {why}", status="error", in_tok=i_t, out_tok=o_t)
+
+    if not design_id:
+        return stop("I don't know which Canva design to change. Generate the certificate again.")
+    if design_id in {i["id"] for i in VOLUNTEER_POOL + STUDENT_POOL}:
+        return stop("This is an approved original design, and originals are never edited.")
+    if same_job:
+        spec = normalise(CertSpec.from_dict(job["spec"]))
+    else:  # a certificate from before this feature, or another chat: use the facts sent with the request
+        _, data, i_t, o_t = extract(FEEDBACK_RE.sub("", message), [], cfg, None)
+        spec = normalise(merge(CertSpec(), data))
+        if missing_fields(spec):
+            return stop("I could not read the event details for this certificate.")
+    try:
+        plan, a, b = plan_changes(cfg, feedback, target_body(spec))
+        i_t, o_t = i_t + a, o_t + b
+    except Exception as err:
+        print(f"[cert] could not read the feedback: {err}", flush=True)
+        return stop("The AI model could not read the request. Please try again.")
+    cannot, changed = list(plan["cannot"]), []
+
+    old = CertSpec.from_dict(asdict(spec))
+    if plan["facts"]:
+        facts = dict(plan["facts"])
+        if "start_date" in facts and "end_date" not in facts:
+            facts["end_date"] = "" if not old.end_date or facts["start_date"] > old.end_date else old.end_date
+        for k, v in facts.items():
+            setattr(spec, k, v)
+        if facts.get("work_name") and old.work_name:
+            spec.event_title = spec.event_title.replace(old.work_name, facts["work_name"])
+        spec = normalise(spec)
+        if missing_fields(spec):
+            return stop("; ".join(missing_fields(spec)))
+        if target_body(spec) != target_body(old):
+            changed.append(f"sentence now reads “{target_body(spec)}”")
+        else:
+            cannot.append("the event details: the certificate already says this, or the Event Type decides it")
+    if not (changed or plan["styles"] or plan["new_design"]):
+        return stop("; ".join(cannot) or "I did not find a change in this request. Please say what to change.")
+
+    name = spec.names[0] if spec.names else " "
+    notes: list[str] = []
+    txn = ""
+    try:
+        with mcp_session(connector) as sess:
+            try:
+                _, entry = pick_template(spec)
+                w, h = float(entry.get("width") or 1200), float(entry.get("height") or 816)
+                if plan["new_design"]:
+                    spec.theme, spec.variant, spec.avoid_look, spec.look_id = plan["theme"], 0, old.look_id or "-", ""
+                    out = build_preview(sess, spec, name, progress_id)
+                    txn = out["transaction_id"]
+                    if not txn:
+                        raise CanvaError("this template type cannot be revised")
+                    changed.append("a different approved design")
+                    roles = _saved_roles(collect_elements(_read_txn(sess, out["design_id"], txn, ["design_content"], page_index=out["page"]))[0],
+                                         out.get("name_locator") or "")
+                else:
+                    txn, els, _, raw = _open_transaction(sess, design_id, progress_id, page_index=page)
+                    roles = _saved_roles(els, str(job.get("name_locator") or "") if same_job else "")
+                    text_ops, notes = plan_text_ops(roles, spec, name, design_title(spec, name))
+                    apply_edits(sess, txn, text_ops, [], progress_id, page_index=page)
+                    fin = finish_draft(sess, design_id, txn, roles, spec, entry, name, page, progress_id)
+                    out = {**(job if same_job else {}), "design_id": design_id, "page": page, "problems": fin["problems"],
+                           "design_url": _edit_url(raw) or str(job.get("design_url") or "") or f"https://www.canva.com/design/{design_id}/edit",
+                           "target_design_id": spec.target_design_id}
+                    notes += fin["qa_notes"]
+                if out.get("problems"):
+                    raise CanvaError("the changed certificate failed its checks: " + " ".join(out["problems"]))
+                done, refused, roles = _apply_styles(sess, out["design_id"], txn, out["page"], roles, plan["styles"], w, h, progress_id)
+                changed += done
+                cannot += refused
+                if not changed:
+                    _cancel_txn(sess, txn)
+                    return stop("; ".join(cannot))
+                _commit(sess, txn, progress_id)
+            except Exception:
+                if txn:
+                    _cancel_txn(sess, txn)  # nothing half-done is ever saved
+                raise
+            if plan["new_design"] and not spec.target_design_id and spec.target_folder_id:
+                note = _move_to_folder(sess, out["design_id"], spec.target_folder_id, progress_id)
+                notes += [note] if note else []
+            downloads = _export(sess, out["design_id"], spec.output_format, progress_id,
+                                pages=[int(out["page"])] if spec.target_design_id else None)
+    except Exception as err:
+        print(f"[cert] revision failed: {err}", flush=True)
+        return stop(f"{str(err)[:300]}")
+
+    box = name_box(roles)
+    spec.avoid_look = ""
+    STORE.put(job_key, {**out, "status": "done", "spec": asdict(spec), "raw": asdict(spec), "connector_id": connector.get("id"),
+                        "transaction_id": "", "name_box": box, "name_locator": roles["name"].locator_id if roles.get("name") else ""})
+    dl = " · ".join(f"[download {i + 1}]({u})" for i, u in enumerate(downloads)) or "export link unavailable"
+    lines = ["Revision: done", "Saved 1 certificate in Canva:", f"- **{name}**: [Canva]({out['design_url']}) · {dl}", f"\n**Changed:** {'; '.join(changed)}"]
+    if cannot:
+        lines.append(f"\n**Not changed:** {'; '.join(cannot)}")
+    lines.append(f"\nCanva design: {out['design_id']}, page {out['page']}")
+    if box:
+        lines.append(f"\nName box: {json.dumps({**box, 'blank': not name.strip()})}")
+    lines += [f"\nNote: {n}" for n in notes]
+    src = _source(connector, "Certificate changed", design_title(spec, name), out)
+    return CertResult("\n".join(lines), sources=[src], status="done", design_url=out["design_url"], name_box=box, in_tok=i_t, out_tok=o_t)
+
+
 # ======================================================================= public entry points
 
 def is_enabled() -> bool:
@@ -1590,6 +1883,8 @@ def handle_message(
     """
     job = STORE.get(job_key)
     status = (job or {}).get("status")
+    if FEEDBACK_RE.search(message):  # TE-Certificate sends this line when CST asks for changes
+        return revise_saved(message, history or [], cfg, connector, job_key, job, progress_id)
     intent, data, i_t, o_t = extract(message, history or [], cfg, job)
 
     if intent == "approve" and status == "preview":
@@ -1740,6 +2035,7 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
     if failed:
         lines.append("\nNot made (reply with the names to retry): " + "; ".join(failed))
     if job.get("name_box") and (job.get("target_design_id") or spec.reads_name_box):
+        lines.append(f"\nCanva design: {job['design_id']}, page {int(job.get('page') or 1)}")
         lines.append(f"\nName box: {json.dumps({**job['name_box'], 'blank': not first.strip()})}")
     for n in notes:
         lines.append(f"\nNote: {n}")
