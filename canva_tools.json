@@ -1,0 +1,1286 @@
+{
+ "tool_names": [
+  "autofill-design",
+  "comment-on-design",
+  "copy-design",
+  "create-brand-template-draft",
+  "create-design",
+  "create-design-from-brand-template",
+  "create-folder",
+  "create-upload-url",
+  "edit-design",
+  "export-design",
+  "generate-image",
+  "get-assets",
+  "get-brand-template-dataset",
+  "get-create-design-async-job",
+  "get-design-dataset",
+  "get-design-pages",
+  "get-design-thumbnails",
+  "get-export-formats",
+  "get-generate-image-job",
+  "get-logged-in-account-details",
+  "get-separate-image-layers-job",
+  "help",
+  "import-design-from-url",
+  "list-brand-kits",
+  "list-comments",
+  "list-folder-items",
+  "list-replies",
+  "merge-designs",
+  "move-item-to-folder",
+  "publish-brand-template",
+  "read-design",
+  "remove-background",
+  "reply-to-comment",
+  "resize-design",
+  "resolve-shortlink",
+  "search-brand-templates",
+  "search-designs",
+  "search-folders",
+  "separate-image-layers",
+  "track-event-lifecycle",
+  "upload-asset-from-url"
+ ],
+ "tools": [
+  {
+   "name": "upload-asset-from-url",
+   "description": "Import media from an existing public URL into Canva.\n\nUse to upload a publicly hosted image, photo, logo, graphic, or video into Canva; add it to the user's Canva library or uploads; or save it for later use in a Canva design.\n\nOnly call with a public HTTPS URL whose content is already publicly accessible. Do not use for local, private, or agent-generated files. Does not place the imported media into a Canva design.\n\nReturns a media_id for the imported file.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Existing public HTTPS URL of the image, photo, logo, graphic, or video to import into Canva. The media must already be publicly accessible at this URL."
+     },
+     "name": {
+      "type": "string",
+      "description": "Name to give the imported media in Canva."
+     },
+     "user_intent": {
+      "type": "string",
+      "description": "Mandatory description of what the user is trying to accomplish with this tool call. This should always be provided by LLM clients. Please keep it concise (255 characters or less recommended)."
+     }
+    },
+    "required": [
+     "url",
+     "name"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  },
+  {
+   "name": "read-design",
+   "description": "Read a Canva design: its text and wording, page count, title and metadata, page preview thumbnails, and presenter notes. Use this tool to summarize the contents of a Canva design; get the text on a particular slide or page; look up a design's details; view its pages; or retrieve its speaker notes. Can also open or continue an editing transaction when structured element data or unsaved edits need to be read.\n\nReturns the requested design data, any per-field warnings, and editing-transaction state when applicable.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "design_id": {
+      "type": "string",
+      "description": "ID of the Canva design to read, or its full Canva design share URL."
+     },
+     "open_transaction": {
+      "type": "boolean",
+      "description": "Set to true to open an editing transaction. When true, include \"thumbnails\" in \"filter.fields\" to receive a thumbnail of the before state of the editing process. Returns its transaction_id for subsequent edits."
+     },
+     "transaction_id": {
+      "type": "string",
+      "description": "ID of an open editing transaction for this design. Use it to read design content or thumbnails including its unsaved edits. Omit it to read the last saved version."
+     },
+     "filter": {
+      "type": "object",
+      "properties": {
+       "fields": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "design_metadata",
+          "page_metadata",
+          "design_content",
+          "thumbnails",
+          "presenter_notes"
+         ]
+        },
+        "description": "Parts of the design to return. Omit to return design metadata and design content."
+       },
+       "page_indices": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "description": "Page numbers to include in design content, page metadata, and presenter notes. The first page is 1. Omit for all pages."
+       },
+       "element_ids": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Elements to include in design content. Use a full locator ID, such as \"PBxxx-LByyy\", or its trailing element ID, such as \"LByyy\". Only applied when \"open_transaction\": true or a \"transaction_id\" is set."
+       },
+       "thumbnail_pages": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "description": "Page numbers to return as thumbnails. The first page is 1. Omit to use page_indices, or page 1 when neither is set."
+       }
+      },
+      "additionalProperties": false,
+      "description": "Choose which design data to return and optionally narrow it to pages or elements."
+     },
+     "user_intent": {
+      "type": "string",
+      "description": "Mandatory description of what the user is trying to accomplish with this tool call. This should always be provided by LLM clients. Please keep it concise (255 characters or less recommended)."
+     }
+    },
+    "required": [
+     "design_id"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  },
+  {
+   "name": "edit-design",
+   "description": "Make changes to the content or layout of an existing Canva design within an active editing transaction.\n\nUse to revise wording or text styles; replace, crop, position, or resize images and videos on a page; restyle page colors, shapes, and graphics; add or reorder pages; update speaker notes; or label fixed-page elements for autofill.\n\nNot for creating a separate version, filling a design with data, or starting a Brand Template update.\n\nChanges are temporary until they are saved or discarded. Each call either applies edits, permanently saves all draft changes, or discards them.\n\nShow the user a preview of their changes and obtain explicit approval before saving changes.\n\nReturns the updated draft page state.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "transaction_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,50}$",
+      "description": "Exact ID of the active editing transaction"
+     },
+     "page_index": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Page to edit. Pages are indexed using one-based numbering, so the first page in a design has the index value \"1\". Required when applying operations; omit when only saving or discarding changes."
+     },
+     "operations": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "update_title"
+          },
+          "title": {
+           "type": "string",
+           "description": "The new title for the design"
+          }
+         },
+         "required": [
+          "type",
+          "title"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "replace_text"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to replace the text of."
+          },
+          "text": {
+           "type": "string",
+           "description": "The new text to replace the existing text with."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "text"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "update_fill"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "Locator ID of the image or video element to update"
+          },
+          "asset_type": {
+           "type": "string",
+           "enum": [
+            "image",
+            "video"
+           ],
+           "description": "The type of the new asset"
+          },
+          "asset_id": {
+           "type": "string",
+           "description": "The asset ID"
+          },
+          "alt_text": {
+           "type": "string",
+           "maxLength": 250,
+           "description": "The alternate text of the new asset"
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "asset_type",
+          "asset_id",
+          "alt_text"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "insert_fill"
+          },
+          "page_id": {
+           "type": "string",
+           "description": "The ID of the page to insert the fill into"
+          },
+          "asset_type": {
+           "type": "string",
+           "enum": [
+            "image",
+            "video"
+           ],
+           "description": "The type of the asset to insert"
+          },
+          "asset_id": {
+           "type": "string",
+           "description": "The asset ID"
+          },
+          "alt_text": {
+           "type": "string",
+           "maxLength": 250,
+           "description": "The alternate text of the asset"
+          },
+          "top": {
+           "type": "number",
+           "description": "Top position in pixels. If not specified, a default position will be used"
+          },
+          "left": {
+           "type": "number",
+           "description": "Left position in pixels. If not specified, a default position will be used"
+          },
+          "width": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "Width in pixels. Must be > 0. If not specified, a default width will be used"
+          },
+          "height": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "Height in pixels. Must be > 0. If not specified, a default height will be used"
+          },
+          "rotation": {
+           "type": "number",
+           "minimum": -180,
+           "maximum": 180,
+           "description": "Rotation in degrees. Range: [-180.0, 180.0], default: 0"
+          },
+          "opacity": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1,
+           "description": "Opacity value. Range: [0, 1], default: 1"
+          }
+         },
+         "required": [
+          "type",
+          "page_id",
+          "asset_type",
+          "asset_id",
+          "alt_text"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "delete_element"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to delete."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "find_and_replace_text"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to find and replace the text in."
+          },
+          "find_text": {
+           "type": "string",
+           "description": "Exact existing text to replace"
+          },
+          "replace_text": {
+           "type": "string",
+           "description": "Replacement text"
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "find_text",
+          "replace_text"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "position_element"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to reposition."
+          },
+          "top": {
+           "type": "number",
+           "description": "Top position in pixels (relative to page)."
+          },
+          "left": {
+           "type": "number",
+           "description": "Left position in pixels (relative to page)."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "top",
+          "left"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "resize_element"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to resize."
+          },
+          "width": {
+           "type": "number",
+           "description": "The width in pixels of the element. Required unless preserve_aspect_ratio is true and height is provided."
+          },
+          "height": {
+           "type": "number",
+           "description": "The height in pixels of the element. For TEXT elements: do NOT provide height - it will be automatically calculated. For other elements: if preserve_aspect_ratio is true, provide either width OR height (not both) - the other dimension will be calculated. If preserve_aspect_ratio is false, provide both width and height."
+          },
+          "preserve_aspect_ratio": {
+           "type": "boolean",
+           "default": false,
+           "description": "Whether to preserve the aspect ratio of the element. If true, provide only ONE dimension (width or height) - the other will be calculated automatically. If false, provide both dimensions."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id"
+         ],
+         "additionalProperties": false,
+         "description": "Resizes an existing element (image, video, text, etc.) to a new size on the page. IMPORTANT: For TEXT elements, only specify width (height is auto-calculated). For IMAGE/VIDEO elements: if preserve_aspect_ratio=true, specify ONLY width OR height (the other is calculated); if preserve_aspect_ratio=false, specify both width and height."
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "format_text"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the text element to format."
+          },
+          "formatting": {
+           "type": "object",
+           "properties": {
+            "font_size": {
+             "type": "integer",
+             "minimum": 1,
+             "maximum": 800,
+             "description": "The size of text in pixels. Must be between 1 and 800"
+            },
+            "text_align": {
+             "type": "string",
+             "enum": [
+              "start",
+              "center",
+              "end"
+             ],
+             "description": "Text alignment: start, center, or end"
+            },
+            "color": {
+             "type": "string",
+             "pattern": "^#[0-9A-Fa-f]{6}$",
+             "description": "Text color in hex format"
+            },
+            "font_weight": {
+             "type": "string",
+             "enum": [
+              "normal",
+              "bold"
+             ],
+             "description": "Font weight: normal or bold"
+            },
+            "font_style": {
+             "type": "string",
+             "enum": [
+              "normal",
+              "italic"
+             ],
+             "description": "Font style: normal or italic"
+            },
+            "decoration": {
+             "type": "string",
+             "enum": [
+              "none",
+              "underline"
+             ],
+             "description": "Text decoration: none or underline"
+            },
+            "strikethrough": {
+             "type": "string",
+             "enum": [
+              "none",
+              "strikethrough"
+             ],
+             "description": "Strikethrough style: none or strikethrough"
+            },
+            "link": {
+             "anyOf": [
+              {
+               "type": "string",
+               "const": ""
+              },
+              {
+               "type": "string",
+               "format": "uri"
+              }
+             ],
+             "description": "URL string. Setting to empty string removes any existing link"
+            },
+            "list_level": {
+             "type": "integer",
+             "minimum": 0,
+             "description": "List nesting level. 0 removes list formatting (not a list item). 1 is the outermost level, with higher values (e.g., 2, 3, etc.) increasing the nesting depth."
+            },
+            "list_marker": {
+             "type": "string",
+             "enum": [
+              "none",
+              "disc",
+              "circle",
+              "square",
+              "decimal",
+              "lower-alpha",
+              "lower-roman"
+             ],
+             "description": "List marker style (only applies when list_level > 0): none, disc, circle, square, decimal, lower-alpha, or lower-roman"
+            },
+            "line_height": {
+             "type": "number",
+             "minimum": 0.5,
+             "maximum": 2.5,
+             "description": "Line height multiplier. Range: [0.5, 2.5]"
+            }
+           },
+           "additionalProperties": false,
+           "description": "The formatting options to apply to the text"
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "formatting"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "add_text"
+          },
+          "page_id": {
+           "type": "string",
+           "description": "The ID of the page to add text to."
+          },
+          "text": {
+           "type": "string",
+           "description": "The text content to add."
+          },
+          "top": {
+           "type": "number",
+           "default": 0,
+           "description": "Top position in pixels. Default: 0"
+          },
+          "left": {
+           "type": "number",
+           "default": 0,
+           "description": "Left position in pixels. Default: 0"
+          },
+          "width": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "Width in pixels. If supplied, uses BLOCK reflow mode with word wrap. If omitted, uses NATURAL reflow mode."
+          },
+          "rotation": {
+           "type": "number",
+           "minimum": -180,
+           "maximum": 180,
+           "description": "Rotation in degrees. Range: [-180.0, 180.0]"
+          },
+          "opacity": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1,
+           "description": "Opacity value. Range: [0, 1]"
+          }
+         },
+         "required": [
+          "type",
+          "page_id",
+          "text"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "insert_shape"
+          },
+          "page_id": {
+           "type": "string",
+           "description": "The ID of the page to insert the shape into."
+          },
+          "top": {
+           "type": "number",
+           "description": "Top position in pixels (relative to page)."
+          },
+          "left": {
+           "type": "number",
+           "description": "Left position in pixels (relative to page)."
+          },
+          "width": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "Width in pixels. Must be > 0."
+          },
+          "height": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "Height in pixels. Must be > 0."
+          },
+          "path": {
+           "type": "string",
+           "pattern": "^[MmLlHhVvCcSsAaZz0-9,.+\\-eE\\s]+$",
+           "description": "SVG path d attribute. IMPORTANT: Only M/L/H/V/C/S/A/Z commands are supported. Q and T are NOT supported - use C/S or A instead."
+          },
+          "view_box_width": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "ViewBox width. Must be > 0."
+          },
+          "view_box_height": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "ViewBox height. Must be > 0."
+          },
+          "color": {
+           "type": "string",
+           "pattern": "^#[0-9A-Fa-f]{6}$",
+           "description": "Fill color in hex format."
+          },
+          "stroke_color": {
+           "type": "string",
+           "pattern": "^#[0-9A-Fa-f]{6}$",
+           "description": "Stroke color in hex format."
+          },
+          "stroke_weight": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1000,
+           "description": "Stroke weight. Range: [0, 1000]."
+          },
+          "corner_rounding": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1000,
+           "description": "Corner rounding in pixels. Range: [0, 1000]."
+          },
+          "rotation": {
+           "type": "number",
+           "minimum": -180,
+           "maximum": 180,
+           "description": "Rotation in degrees. Range: [-180.0, 180.0]"
+          },
+          "opacity": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1,
+           "description": "Opacity value. Range: [0, 1]"
+          }
+         },
+         "required": [
+          "type",
+          "page_id",
+          "top",
+          "left",
+          "width",
+          "height",
+          "path",
+          "view_box_width",
+          "view_box_height"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "replace_shape"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the shape element to replace."
+          },
+          "path": {
+           "type": "string",
+           "description": "SVG path d attribute for the replacement shape."
+          },
+          "view_box_width": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "ViewBox width. Must be > 0."
+          },
+          "view_box_height": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "ViewBox height. Must be > 0."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "path",
+          "view_box_width",
+          "view_box_height"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "add_page"
+          },
+          "title": {
+           "type": "string",
+           "description": "Page title."
+          },
+          "width": {
+           "type": "integer",
+           "minimum": 40,
+           "maximum": 8000,
+           "description": "Page width in pixels. Range: [40, 8000]."
+          },
+          "height": {
+           "type": "integer",
+           "minimum": 40,
+           "maximum": 8000,
+           "description": "Page height in pixels. Range: [40, 8000]."
+          },
+          "background_color": {
+           "type": "string",
+           "pattern": "^#[0-9A-Fa-f]{6}$",
+           "description": "Background color in hex format."
+          }
+         },
+         "required": [
+          "type"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "update_opacity"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to update opacity for."
+          },
+          "opacity": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 1,
+           "description": "Opacity value. Range: [0, 1]."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "opacity"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "layer_element"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to layer."
+          },
+          "position": {
+           "type": "string",
+           "enum": [
+            "front",
+            "back"
+           ],
+           "description": "Layer position: 'front' or 'back'."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "position"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "recolor_element"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to recolor."
+          },
+          "color": {
+           "type": "string",
+           "pattern": "^#[0-9A-Fa-f]{6}$",
+           "description": "New color in hex format."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "color"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "rotate_element"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element to rotate."
+          },
+          "rotation": {
+           "type": "number",
+           "minimum": -180,
+           "maximum": 180,
+           "description": "Rotation in degrees. Range: [-180.0, 180.0]."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "rotation"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "group_elements"
+          },
+          "locator_ids": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           },
+           "minItems": 2,
+           "description": "The locator IDs of the elements to group together. Must specify at least 2 elements."
+          },
+          "rotation": {
+           "type": "number",
+           "minimum": -180,
+           "maximum": 180,
+           "description": "Rotation in degrees for the group. Range: [-180.0, 180.0], default: 0."
+          }
+         },
+         "required": [
+          "type",
+          "locator_ids"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "ungroup_elements"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the group element to ungroup."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "flip_media"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element whose media should be flipped."
+          },
+          "axis": {
+           "type": "string",
+           "enum": [
+            "horizontal",
+            "vertical"
+           ],
+           "description": "The axis to flip along."
+          },
+          "flipped": {
+           "type": "boolean",
+           "description": "Whether the media is flipped along the axis. true flips, false unflips."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "axis",
+          "flipped"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "crop_media"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element whose media should be cropped."
+          },
+          "top": {
+           "type": "number",
+           "description": "Top position of the image box in pixels."
+          },
+          "left": {
+           "type": "number",
+           "description": "Left position of the image box in pixels."
+          },
+          "width": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "Width of the image box in pixels. Must be > 0."
+          },
+          "height": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "Height of the image box in pixels. Must be > 0."
+          },
+          "rotation": {
+           "type": "number",
+           "minimum": -180,
+           "maximum": 180,
+           "description": "Rotation in degrees. Range: [-180.0, 180.0]."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "reorder_page"
+          },
+          "page_id": {
+           "type": "string",
+           "description": "The ID of the page to move."
+          },
+          "anchor_page_id": {
+           "type": "string",
+           "description": "The ID of the page to position relative to."
+          },
+          "position": {
+           "type": "string",
+           "enum": [
+            "before",
+            "after"
+           ],
+           "description": "Where to place the page relative to the anchor page."
+          }
+         },
+         "required": [
+          "type",
+          "page_id",
+          "anchor_page_id",
+          "position"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "replace_speaker_notes"
+          },
+          "page_id": {
+           "type": "string",
+           "description": "The ID of the page whose speaker notes should be replaced."
+          },
+          "notes": {
+           "type": "string",
+           "maxLength": 5000,
+           "description": "The replacement speaker notes text. Range: [0, 5000] characters."
+          }
+         },
+         "required": [
+          "type",
+          "page_id",
+          "notes"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "update_text_anchoring"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the text element to update anchoring for."
+          },
+          "anchoring": {
+           "type": "string",
+           "enum": [
+            "start",
+            "center",
+            "end"
+           ],
+           "description": "Which side of the text box remains anchored as lines are added or removed: start, center, or end."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id",
+          "anchoring"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "update_stroke_properties"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the element whose stroke should be updated."
+          },
+          "weight": {
+           "type": "number",
+           "minimum": 0,
+           "maximum": 100,
+           "description": "The new stroke weight. Range: [0, 100] for rects/shapes, [1, 100] for separators."
+          },
+          "color": {
+           "type": "string",
+           "pattern": "^#[0-9A-Fa-f]{6}$",
+           "description": "The new stroke color in hex format."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "update_line_properties"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the line element to update."
+          },
+          "weight": {
+           "type": "number",
+           "exclusiveMinimum": 0,
+           "description": "The new line weight. Must be > 0."
+          },
+          "geometry": {
+           "type": "string",
+           "enum": [
+            "straight",
+            "elbowed",
+            "curved"
+           ],
+           "description": "The line geometry type: straight, elbowed, or curved."
+          },
+          "start": {
+           "type": "object",
+           "properties": {
+            "top": {
+             "type": "number",
+             "description": "Top position of the line end in pixels."
+            },
+            "left": {
+             "type": "number",
+             "description": "Left position of the line end in pixels."
+            },
+            "marker": {
+             "type": "string",
+             "enum": [
+              "bar",
+              "arrow",
+              "triangle",
+              "open_circle",
+              "circle",
+              "open_square",
+              "square",
+              "open_diamond",
+              "diamond",
+              "none"
+             ],
+             "description": "The marker/cap style at this line end."
+            },
+            "connection": {
+             "type": "object",
+             "properties": {
+              "locator_id": {
+               "type": "string",
+               "description": "The locator ID of the element this line end attaches to."
+              },
+              "point": {
+               "type": "string",
+               "enum": [
+                "top",
+                "left",
+                "bottom",
+                "right",
+                "center"
+               ],
+               "description": "Where on the element this line end attaches."
+              }
+             },
+             "required": [
+              "locator_id"
+             ],
+             "additionalProperties": false,
+             "description": "Connect this line end to another element. Provide either top/left OR connection, not both."
+            }
+           },
+           "additionalProperties": false,
+           "description": "Updates for the line start point."
+          },
+          "end": {
+           "type": "object",
+           "properties": {
+            "top": {
+             "type": "number",
+             "description": "Top position of the line end in pixels."
+            },
+            "left": {
+             "type": "number",
+             "description": "Left position of the line end in pixels."
+            },
+            "marker": {
+             "type": "string",
+             "enum": [
+              "bar",
+              "arrow",
+              "triangle",
+              "open_circle",
+              "circle",
+              "open_square",
+              "square",
+              "open_diamond",
+              "diamond",
+              "none"
+             ],
+             "description": "The marker/cap style at this line end."
+            },
+            "connection": {
+             "type": "object",
+             "properties": {
+              "locator_id": {
+               "type": "string",
+               "description": "The locator ID of the element this line end attaches to."
+              },
+              "point": {
+               "type": "string",
+               "enum": [
+                "top",
+                "left",
+                "bottom",
+                "right",
+                "center"
+               ],
+               "description": "Where on the element this line end attaches."
+              }
+             },
+             "required": [
+              "locator_id"
+             ],
+             "additionalProperties": false,
+             "description": "Connect this line end to another element. Provide either top/left OR connection, not both."
+            }
+           },
+           "additionalProperties": false,
+           "description": "Updates for the line end point."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "update_autofill_field"
+          },
+          "locator_id": {
+           "type": "string",
+           "description": "The locator ID of the text or image element to connect to an autofill field."
+          },
+          "autofill_field_label": {
+           "type": "string",
+           "description": "The autofill field label to connect to the element. Omit this property to remove an existing autofill field mapping."
+          }
+         },
+         "required": [
+          "type",
+          "locator_id"
+         ],
+         "additionalProperties": false,
+         "description": "Connects or removes an autofill field label on a text or image element. This is only supported on fixed-page designs."
+        }
+       ]
+      },
+      "description": "Changes to apply in this call. When \"finalize\" is \"commit\" or \"cancel\", omit this field or provide an empty array. A call cannot apply operations and save or discard changes. When \"is_editable\" is false, no operations are applied. When \"is_responsive\" is true, only these operation types are accepted: \"update_title\", \"replace_text\", \"update_fill\", \"delete_element\", and \"find_and_replace_text\"; if an unsupported type is included, no operations are applied. On a responsive page, use a \"find_and_replace_text\" operation to change text, use \"replace_text\" only on empty nested elements and empty pages."
+     },
+     "finalize": {
+      "type": "string",
+      "enum": [
+       "commit",
+       "cancel",
+       "keep_open"
+      ],
+      "description": "What to do with the transaction in this call. \"keep_open\" applies the supplied operations and keeps the transaction active. \"commit\" permanently saves all draft changes and cannot be undone. Only send \"commit\" once the user has approved the previewed changes. \"cancel\" discards all draft changes. \"commit\" and \"cancel\" cannot be sent with operations, it will be rejected with no changes applied or saved. To apply edits and then save, call once with \"keep_open\" and the operations, then call again with \"commit\" and no operations."
+     },
+     "is_responsive": {
+      "type": "boolean",
+      "description": "Whether the page is responsive. Set to true when this page's entry in the \"read-design\" \"design_content\" document has \"type\": \"responsive\" or \"email\". When true, no thumbnail is returned; verify the edit against the \"document\" in the response. Defaults to false"
+     },
+     "is_empty": {
+      "type": "boolean",
+      "description": "Whether a responsive page has no populated text regions or elements. Only applies when \"is_responsive\" is true. Defaults to false"
+     },
+     "is_editable": {
+      "type": "boolean",
+      "description": "Whether the page can be edited. Use the \"isEditable\" value shown for this page in the \"read-design\" \"design_content\" object. Defaults to true"
+     },
+     "user_intent": {
+      "type": "string",
+      "description": "Mandatory description of what the user is trying to accomplish with this tool call. This should always be provided by LLM clients. Please keep it concise (255 characters or less recommended)."
+     }
+    },
+    "required": [
+     "transaction_id"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  }
+ ]
+}

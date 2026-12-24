@@ -957,7 +957,11 @@ def plan_body_ops(body_el: El, spec: CertSpec) -> tuple[list[dict], list[str]]:
         # Each find_text stays inside one formatting run, so bold and line breaks survive.
         new_quoted = f"‘{spec.work_name}’"
         if m.group(0) != new_quoted:
-            pieces.append((m.group(0), new_quoted))
+            old_name = m.group("work")
+            if m.group(0) == f"‘{old_name}’" and body.count(old_name) == 1:
+                pieces.append((old_name, spec.work_name))  # the marks can have another weight, so only the name is replaced
+            else:
+                pieces.append((m.group(0), new_quoted))
         if m.start() and not body[m.start() - 1].isspace():
             pieces.append((new_quoted, f" {new_quoted}"))
         wm = WORD_RE.search(body, m.start("close"))
@@ -1011,7 +1015,7 @@ def name_fit_ops(name_el: El, body_el: Optional[El], name: str, base_font: float
         fitted = min(base, width / (NAME_CHAR_EM * max(1, len(name))))
         if fitted < base - 0.5 or (name_el.font_size and abs(name_el.font_size - fitted) > 0.5):
             ops.append({"type": "format_text", "locator_id": name_el.locator_id,
-                        "formatting": {"fontSize": round(max(24.0, fitted), 1)}})
+                        "formatting": {"font_size": round(base) if fitted == base else int(max(24.0, fitted))}})
     return ops
 
 
@@ -1624,6 +1628,9 @@ def page_parts(node: dict, w: float, h: float) -> dict:
         elif pics and seen_w >= 0.9 * w and seen_h >= 0.85 * h:
             parts["background"] = el
             parts["decor"] = []  # whatever is under a full-page picture cannot be seen
+        elif _shape_colour(el) and _covers_page(el, w, h):  # our own coloured rectangle
+            parts["background"] = el
+            parts["decor"] = []
         elif pics and seen_h >= 0.5 * h and 0.25 * w <= seen_w <= 0.75 * w:
             parts["people"].append(el)
         else:
@@ -1678,6 +1685,8 @@ def plan_mix(base: dict, scene: dict, size: tuple[float, float], scene_size: tup
         raise CanvaError("the background cannot be separated in the second design")
 
     back = theirs["background"]
+    if back and not _picture(back).get("mediaId"):
+        raise CanvaError("the second design has no background picture")
     if back:
         pic, frame = _picture(back), back
         if (back.get("opacity") or 1) < 0.99 or pic.get("recoloring"):
@@ -1778,65 +1787,100 @@ def _tool_schema(sess: Any, tool: str) -> dict:
     return next((t.get("inputSchema") or {} for t in conn.get("cached_tools") or [] if isinstance(t, dict) and t.get("name") == tool), {})
 
 
-def background_command(schema: dict) -> tuple[str, dict, dict]:
-    """Find the edit command that sets a page background: (its name, its fields, the whole schema for $ref)."""
+def edit_command(schema: dict, *words: str) -> tuple[str, dict]:
+    """Find an edit command whose name holds all these words, e.g. "insert_shape": (its name, its fields)."""
     stack = [schema]
     while stack:
         node = stack.pop()
         if isinstance(node, list):
             stack += node
         elif isinstance(node, dict):
-            kind = (node.get("properties") or {}).get("type") if isinstance(node.get("properties"), dict) else None
+            fields = node.get("properties")
+            kind = fields.get("type") if isinstance(fields, dict) else None
             names = [kind.get("const"), *(kind.get("enum") or [])] if isinstance(kind, dict) else []
-            name = next((n for n in names if isinstance(n, str) and "background" in n.lower() and "remove" not in n.lower()), "")
+            name = next((n for n in names if isinstance(n, str) and all(w in n.lower() for w in words)), "")
             if name:
-                return name, node, schema
+                return name, node
             stack += list(node.values())
-    return "", {}, schema
+    return "", {}
 
 
-def _fill_command(node: Any, root: dict, page_id: str, colour: str, key: str = "", depth: int = 0) -> Any:
-    """Fill the fields of the background command as the schema describes them. None = leave the field out."""
-    if not isinstance(node, dict) or depth > 6:
+def _fill(node: Any, root: dict, known: dict[str, Any], key: str = "", depth: int = 0) -> Any:
+    """Fill a command's fields as its schema describes them. None = we have nothing for this field, so leave it out."""
+    if not isinstance(node, dict) or depth > 8:
         return None
     if isinstance(node.get("$ref"), str) and node["$ref"].startswith("#/"):
         target: Any = root
         for part in node["$ref"][2:].split("/"):
             target = target.get(part, {}) if isinstance(target, dict) else {}
-        return _fill_command(target, root, page_id, colour, key, depth + 1)
+        return _fill(target, root, known, key, depth + 1)
+    low = key.lower().replace("_", "").replace("-", "")
     if "const" in node:
         return node["const"]
     if node.get("enum"):
-        return next((x for x in node["enum"] if str(x).lower() in ("solid", "color", "colour")), None)
+        return next((x for x in node["enum"] if str(x).lower() in ("solid", "color", "rectangle", "rect", "square")), None)
     for word in ("anyOf", "oneOf", "allOf"):
-        for option in node.get(word) or []:
-            got = _fill_command(option, root, page_id, colour, key, depth + 1)
-            if got is not None and colour in json.dumps(got) or (got is not None and "page" in key.lower()):
-                return got
+        if node.get(word):
+            got = [g for g in (_fill(o, root, known, key, depth + 1) for o in node[word]) if g is not None]
+            if got:
+                return next((g for g in got if known["color"] in json.dumps(g)), got[0])
+    if any(w in low for w in ("stroke", "border", "text", "label", "opacity", "rotation", "corner", "round", "gradient", "media", "asset", "image")):
+        return None
     if isinstance(node.get("properties"), dict):
-        out = {k: _fill_command(v, root, page_id, colour, k, depth + 1) for k, v in node["properties"].items()}
+        out = {k: _fill(v, root, known, k, depth + 1) for k, v in node["properties"].items()}
         out = {k: v for k, v in out.items() if v is not None}
-        return out if colour in json.dumps(out) else None
-    low = key.lower()
+        return out if set(out) - {"type"} else None
+    if node.get("type") == "array" or "items" in node:
+        one = _fill(node.get("items"), root, known, key, depth + 1)
+        return None if one is None else [one]
+    if low in ("viewboxwidth", "viewboxheight"):
+        return known["width" if low.endswith("width") else "height"]
+    if low in ("path", "paths", "d", "svgpath", "pathdata"):
+        return known["path"]
     if "colo" in low or low in ("hex", "background", "fill"):
-        return colour
-    return page_id if "page" in low or low in ("locator_id", "element_id", "id") else None
+        return known["color"]
+    if low in ("left", "top", "x", "y"):
+        return 0
+    if low in ("width", "height"):
+        return known[low]
+    if low in ("shape", "shapetype", "shapename"):
+        return "rectangle"
+    return known["page_id"] if "page" in low and "index" not in low or low == "locatorid" else None
 
 
-def _colour_ways(sess: Any, page_id: str, colour: str) -> list[tuple[str, dict]]:
-    """How to ask Canva for a page colour: first as its own tool description says, then the forms seen elsewhere."""
-    ops: list[dict] = []
-    name, node, root = background_command(_tool_schema(sess, "edit-design"))
-    if name:
-        op = _fill_command({k: v for k, v in node.items() if k == "properties"}, root, page_id, colour) or {}
-        if op:
-            ops.append({**op, "type": name})
-    solid = {"type": "solid", "color": colour}
-    for extra in ({"color": colour}, {"background": {"color": colour}}, {"background": solid}, {"background_color": colour},
-                  {"color": solid}, {"fill": solid}):
-        ops.append({"type": "set_background", "page_id": page_id, **extra})
+def _colour_ways(sess: Any, page_id: str, colour: str, w: float, h: float) -> list[tuple[str, dict]]:
+    """How to ask Canva for a coloured page. Its own guide says: a full-page rectangle (insert_shape) behind everything."""
+    known = {"page_id": page_id, "color": colour, "width": w, "height": h, "path": f"M0 0H{w:g}V{h:g}H0Z"}
+    schema, ops = _tool_schema(sess, "edit-design"), []
+    for words in (("insert", "shape"), ("add", "shape"), ("set", "background"), ("background",)):
+        name, node = edit_command(schema, *words)
+        if name and "remove" not in name.lower():
+            op = _fill({"properties": {k: v for k, v in node["properties"].items() if k != "type"}}, schema, known) or {}
+            if colour in json.dumps(op) and not any(o["type"] == name for o in ops):
+                ops.append({"type": name, **op})
+    if ops:  # Canva told us the exact command
+        return [("edit-design", {"operations": [op]}) for op in ops]
+    box = {"page_id": page_id, "left": 0, "top": 0, "width": w, "height": h}
+    view = {"view_box_width": w, "view_box_height": h}
+    ops += [{"type": "insert_shape", **box, "path": known["path"], **view, "color": colour},
+            {"type": "insert_shape", **box, "shape": "rectangle", "color": colour},
+            {"type": "insert_shape", **box, "path": known["path"], **view, "fill": {"color": colour}},
+            {"type": "insert_shape", **box, "view_box": {"left": 0, "top": 0, "width": w, "height": h},
+             "paths": [{"d": known["path"], "fill": {"color": {"type": "solid", "color": colour}}}]},
+            {"type": "set_background", "page_id": page_id, "color": colour}]
     code = f"return [set_background({json.dumps({'page_id': page_id, 'color': colour})})];"
     return [*(("edit-design", {"operations": [op]}) for op in ops), ("edit-design-v2", {"code": code})]
+
+
+def _shape_colour(el: dict) -> str:
+    """Colour of a plain one-colour shape, "" for anything else."""
+    found = {str(((p.get("fill") or {}).get("color") or {}).get("color") or "").upper() for p in el.get("paths") or [] if isinstance(p, dict)}
+    return found.pop() if el.get("type") == "shape" and len(found) == 1 else ""
+
+
+def _covers_page(el: dict, w: float, h: float) -> bool:
+    x0, y0, x1, y1 = _box(el)
+    return x0 <= 2 and y0 <= 2 and x1 >= w - 2 and y1 >= h - 2
 
 
 def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) -> None:
@@ -1857,21 +1901,35 @@ def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) 
         drop += [e for e in parts["decor"] if _box(e)[2] - _box(e)[0] >= 0.6 * w]  # wide strips belong to the old background
         if drop:
             _edit(sess, txn, [{"type": "delete_element", "locator_id": e["locator_id"]} for e in drop], pid, page_index=1)
+        gone, kept = {e["locator_id"] for e in drop}, [e["locator_id"] for e in node["elements"] if e not in drop]
         refused = ""
-        for n, (tool, args) in enumerate(_colour_ways(sess, node["id"], colour), 1):
+
+        def look() -> dict:
+            return page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=1), 1)
+
+        for n, (tool, args) in enumerate(_colour_ways(sess, node["id"], colour, w, h), 1):
             try:
                 call(sess, tool, {"transaction_id": txn, "page_index": 1, "finalize": "keep_open", **args, "user_intent": "Set the background colour"})
+                after = look()
+                new = [e for e in after["elements"] if e["locator_id"] not in {*gone, *kept}]
+                if any(_shape_colour(e) == colour and _covers_page(e, w, h) for e in new):
+                    # the rectangle lands on top: lift everything else above it again, in its old order
+                    _edit(sess, txn, [{"type": "layer_element", "locator_id": i, "position": "front"} for i in kept], pid, page_index=1)
+                    after = look()
+                    first = after["elements"][0]
+                    if _shape_colour(first) == colour and _covers_page(first, w, h) and [e["locator_id"] for e in after["elements"][1:]] == kept:
+                        break
+                    raise CanvaError("the coloured rectangle could not be put behind the text")
+                back = after.get("background") or {}
+                if not new and str((back.get("color") or {}).get("color") or "").upper() == colour and not (back.get("media") or {}).get("mediaId"):
+                    break
+                if new:  # something else was added: take it away before the next try
+                    _edit(sess, txn, [{"type": "delete_element", "locator_id": e["locator_id"]} for e in new], pid, page_index=1)
+                print(f"[cert] background colour, way {n} was accepted but the page is not {name}", flush=True)
             except Exception as err:
-                refused = refused or str(err)[:120]
+                refused = refused or str(err)[:160]
                 print(f"[cert] background colour, way {n} not accepted: {str(err)[:300]}", flush=True)
-                continue
-            after = page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=1), 1)
-            back = after.get("background") or {}
-            left = {e["locator_id"] for e in after["elements"]}
-            if str((back.get("color") or {}).get("color") or "").upper() == colour and not (back.get("media") or {}).get("mediaId") and not left & {e["locator_id"] for e in drop}:
-                break
         else:
-            print(f"[cert] Canva's own description of the background command: {json.dumps(background_command(_tool_schema(sess, 'edit-design'))[1])[:1500]}", flush=True)
             raise CanvaError(f"Canva did not accept a {name} background" + (f" ({refused})" if refused else ""))
         _commit(sess, txn, pid)
         txn = ""
@@ -1955,7 +2013,7 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
         if not body or body.font_size <= 20 or not any("body" in p and "overlap" in p and p not in accepted for p in check_draft(els, roles, spec, shown, w, h)):
             break
         _edit(sess, txn, [{"type": "format_text", "locator_id": body.locator_id,
-                           "formatting": {"fontSize": round(max(20.0, body.font_size * 0.9), 1)}}], pid, page_index=page)
+                           "formatting": {"font_size": int(max(20.0, body.font_size * 0.9))}}], pid, page_index=page)
         els = read()
         body = next((e for e in els if e.locator_id == body.locator_id), None)
     problems = [p for p in check_draft(els, roles, spec, shown, w, h) if p not in accepted]
@@ -2374,7 +2432,7 @@ def _style_ops(el: El, st: dict, share: float, page_w: float = 1200.0) -> list[d
     ops: list[dict] = []
     if st["size"] and el.font_size:
         ops.append({"type": "format_text", "locator_id": el.locator_id,
-                    "formatting": {"fontSize": round(el.font_size * (1 + (st["size"] / 100 - 1) * share), 1)}})
+                    "formatting": {"font_size": max(1, round(el.font_size * (1 + (st["size"] / 100 - 1) * share)))}})
     left, wider = el.left, 0.0
     if ops and st["size"] > 100 and st["part"] not in ("body", "name") and el.width:
         # one-line texts fill their box, so give the bigger text a wider box around the same centre
@@ -2429,7 +2487,7 @@ def _apply_styles(sess: Any, design_id: str, txn: str, page: int, roles: dict[st
         else:  # put it back
             undo: list[dict] = []
             if st["size"] and el.font_size:
-                undo.append({"type": "format_text", "locator_id": el.locator_id, "formatting": {"fontSize": el.font_size}})
+                undo.append({"type": "format_text", "locator_id": el.locator_id, "formatting": {"font_size": max(1, round(el.font_size))}})
                 if el.width:
                     undo.append({"type": "resize_element", "locator_id": el.locator_id, "width": el.width})
             if el.width or st["right"] or st["down"]:
@@ -2441,18 +2499,23 @@ def _apply_styles(sess: Any, design_id: str, txn: str, page: int, roles: dict[st
 
 
 def _format_ways() -> list[tuple[str, Any]]:
-    """Canva's tools name the font setting differently, so each way is tried and the page is read again to see if it worked."""
-    def ops(font_key: str, size_key: str):
-        return lambda changes: {"operations": [
-            {"type": "format_text", "locator_id": loc, "formatting": {**({font_key: c["font"]} if c.get("font") else {}), **({size_key: c["size"]} if c.get("size") else {})}}
+    """Two kinds of Canva tool: one takes operations (whole-number sizes), the other takes code."""
+    def ops(changes: dict) -> dict:
+        return {"operations": [
+            {"type": "format_text", "locator_id": loc, "formatting": {**({"font_ref": c["font"]} if c.get("font") else {}), **({"font_size": round(c["size"])} if c.get("size") else {})}}
             for loc, c in changes.items()]}
 
     def code(changes: dict) -> dict:
         calls = [{"locator_id": loc, **({"font_ref": c["font"]} if c.get("font") else {}), **({"font_size": c["size"]} if c.get("size") else {})} for loc, c in changes.items()]
         return {"code": f"return {json.dumps(calls)}.map(c => format_text(c));"}
 
-    return [("edit-design", ops("font_ref", "font_size")), ("edit-design", ops("fontRef", "fontSize")),
-            ("edit-design", ops("font_ref", "fontSize")), ("edit-design-v2", code)]
+    return [("edit-design", ops), ("edit-design-v2", code)]
+
+
+def can_change_fonts(sess: Any) -> bool:
+    """False when Canva's own tool list says there is no font setting, so nothing is tried in vain."""
+    schema = json.dumps(_tool_schema(sess, "edit-design")).lower()
+    return schema == "{}" or "font_ref" in schema or "font_family" in schema or bool(_tool_schema(sess, "edit-design-v2"))
 
 
 _format_way: list[int] = []  # the way that worked last time
@@ -2490,9 +2553,12 @@ def _apply_fonts(sess: Any, design_id: str, txn: str, page: int, roles: dict[str
     names = ", ".join(sorted(set(fonts.values())))
     if not todo:
         return [], [f"font {names}: these texts already use it, or are not on this design"], first
+    by_hand = f"font {names}: Canva's tool for Loomi cannot change fonts. Do it in Canva: select the texts (not the signature block) and choose {names}"
+    if not can_change_fonts(sess):
+        return [], [by_hand], first
     now = _set_format(sess, design_id, txn, page, {first[p].locator_id: {"font": FONTS[f]} for p, f in todo.items()}, pid)
     if not now:
-        return [], [f"font {names}: Canva did not accept the font change"], first
+        return [], [by_hand], first
     cur, known = by_role(now), set(layout_problems(_with_blank(first), w, h))
 
     def too_big() -> list[str]:
