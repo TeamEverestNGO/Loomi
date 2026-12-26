@@ -185,7 +185,23 @@ WHO: dict[str, set[str]] = {
 WITH_PROP = {"DAHHevHvH8I:1", "DAHPiwZAgB4:1", "DAHLaE7lFIg:1", "DAHM6Zws-ys:1", "DAHLsfW3-E8:1", "DAHYhru7RVc:1"}
 # No website and Vision line, and Canva's tool cannot add them in the right font: only when nothing else fits.
 NO_FOOTER = {"DAHHevHvH8I:1", "DAHLaE7lFIg:1"}
-SEASON_WORDS = {"christmas", "santa", "xmas", "wish", "winter", "festive", "new year"}
+# What the approved designs with their own background show. The text model reads this to judge if one suits an event.
+# Describe the DESIGN here, never the events: a new kind of event needs no change.
+SHOWS = {
+    f"{_USE_LATER}:3": "little girl with a thank-you card; cream paper with puzzle pieces, scissors, coloured paper and a rainbow",
+    f"{_USE_LATER}:8": "young woman with a thank-you card; light bulb and idea drawings",
+    "DAHcqBhXko0:1": "girl with a puzzle-shaped card; purple and yellow puzzle cubes",
+    "DAHYhbsJ50o:1": "young woman with a thank-you card; question cards about artificial intelligence",
+    "DAHSvJh780o:1": "girl with a handmade greeting card; plain cream paper with blue shapes, no theme",
+    "DAHTk09ZvVQ:1": "girl with a drawing; crayons, sun, apple, star and teddy stickers",
+    "DAHcpfShzd4:1": "schoolgirl in uniform with a thank-you card; bright school or office room",
+    "DAHalfdi9S0:1": "boy with a thank-you card; green science drawings: planet, atom, light bulb, books",
+    "DAHZwBL9Xug:1": "Diwali festival art with lamps and gifts",
+    "DAHLsfW3-E8:1": "young woman volunteer with waste bags at a lake clean-up",
+    "DAHYhru7RVc:1": "young man on a trek collecting litter outdoors",
+    "DAHT2LIaBS0:1": "beach clean-up by the sea",
+    f"{_USE_LATER}:4": "beach clean-up by the sea",
+}
 # The person is known to be a separate picture, so any background can go behind.
 SEPARATE = {f"{_USE_LATER}:3", f"{_USE_LATER}:8", f"{_USE_LATER}:61", "DAHTk09ZvVQ:1", "DAHcqBhXko0:1", "DAHcXIJrbAo:1", "DAHYhbsJ50o:1"}
 # Background colours a reviewer can ask for. Light tones, because the text on the certificate is black.
@@ -2043,36 +2059,38 @@ def place_pictures(sess: Any, design_id: str, pics: dict, pid: Optional[str]) ->
             _cancel_txn(sess, txn)
 
 
-def approved_art_suits(spec: CertSpec) -> bool:
-    """True when an approved design has a person AND a background made for this kind of event."""
-    for item in VOLUNTEER_POOL:
-        key = look_key(item)
-        words = {str(w).lower() for t in (event_words(spec), spec.program, spec.topic) for w in matched_words(item, t)}
-        if key == "DAHSvJh780o:1":  # plain blue shapes: right for card making, but nothing on it says Christmas or New Year
-            words -= SEASON_WORDS
-        if words and key in SCENES:
-            return True
-    return False
+def pictures_allowed(spec: CertSpec) -> bool:
+    return bool(picture_service.ENABLED and spec.cert_type == "volunteer" and not spec.target_design_id
+                and not (spec.theme or spec.variant or spec.who or spec.back_colour))
 
 
-def wants_new_pictures(spec: CertSpec) -> bool:
-    """Fixed rule: only when nothing was asked for by hand and no approved design has both a person and a background for the event."""
-    return bool(picture_service.ENABLED and spec.cert_type == "volunteer" and not spec.target_design_id and not (spec.theme or spec.variant or spec.who or spec.back_colour)
-                and not approved_art_suits(spec))
+def approved_art_suits(cfg: dict, spec: CertSpec, title: str) -> tuple[bool, int, int]:
+    """True when an approved design has a person AND a background for this event. The words of the event find the candidates, the text model judges them."""
+    found = [look_key(i) for i in VOLUNTEER_POOL if any(fit(i, spec)) and look_key(i) in SHOWS]
+    if not found:
+        return False, 0, 0
+    try:
+        return picture_service.suits(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, spec.about, [SHOWS[k] for k in found])
+    except Exception as err:
+        print(f"[cert] could not ask if an approved design suits: {err}", flush=True)
+        return True, 0, 0  # when in doubt use approved art
 
 
 def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str]) -> tuple[dict, dict, str, int, int]:
     """(pictures already in the library, new ones still to upload, a note for the reply, tokens in, tokens out)."""
-    if not wants_new_pictures(spec):
+    if not pictures_allowed(spec):
         return {}, {}, "", 0, 0
     title = f"{event_words(spec).strip(' |')} | {spec.program}".strip(" |")
-    i_t = o_t = 0
+    enough, i_t, o_t = approved_art_suits(cfg, spec, title)
+    if enough:
+        return {}, {}, "", i_t, o_t
     try:
         ready = picture_service.find(title)
         if ready:
-            return ready, {}, "", 0, 0
+            return ready, {}, "", i_t, o_t
         _progress(pid, "Making a new picture", spec.work_name, "edit")
-        brief, i_t, o_t = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, spec.about)
+        brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, spec.about)
+        i_t, o_t = i_t + a, o_t + b
         made = picture_service.make(brief, spec.work_name)
         if not made:
             raise RuntimeError("no picture was good enough")
@@ -3079,6 +3097,9 @@ def handle_message(
                         print(f"[cert] picture upload failed: {err}", flush=True)
                         picture_note = f"the new picture could not be uploaded to Canva ({str(err)[:140]}), so an approved design is used"
                 out = build_preview(sess, spec, spec.names[0] if spec.names else " ", progress_id)
+                if spec.pictures and to_upload:
+                    b = to_upload["brief"]
+                    out["look"] += f"; picture instruction written for this event: {b['person']}, wearing {b['clothes']}; {b['colour']} background with {', '.join(b['things'])}"
                 if picture_note:
                     out["look"] += f"; {picture_note}"
                 if spec.pictures:
