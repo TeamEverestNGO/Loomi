@@ -252,7 +252,7 @@ def chat_completions(
             else:
                 kwargs[k] = v
     if is_ollama and "reasoning_effort" not in kwargs and "think" not in extra_body:
-        extra_body["think"] = False
+        kwargs["reasoning_effort"] = "none"
     if extra_body:
         kwargs["extra_body"] = extra_body
 
