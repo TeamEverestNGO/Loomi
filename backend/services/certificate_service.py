@@ -46,6 +46,7 @@ from typing import Any, Optional
 import requests
 
 from backend.config import OLLAMA_PROMPT_MODEL, OLLAMA_URL
+from backend.services import picture_service
 from backend.services.mcp_client import mcp_session
 from backend.services.progress import emit_progress, update_last_progress
 
@@ -182,6 +183,9 @@ WHO: dict[str, set[str]] = {
 }
 # These people hold something for one kind of event (a lamp, a kit, a snowman, bags): only for an event that fits.
 WITH_PROP = {"DAHHevHvH8I:1", "DAHPiwZAgB4:1", "DAHLaE7lFIg:1", "DAHM6Zws-ys:1", "DAHLsfW3-E8:1", "DAHYhru7RVc:1"}
+# No website and Vision line, and Canva's tool cannot add them in the right font: only when nothing else fits.
+NO_FOOTER = {"DAHHevHvH8I:1", "DAHLaE7lFIg:1"}
+SEASON_WORDS = {"christmas", "santa", "xmas", "wish", "winter", "festive", "new year"}
 # The person is known to be a separate picture, so any background can go behind.
 SEPARATE = {f"{_USE_LATER}:3", f"{_USE_LATER}:8", f"{_USE_LATER}:61", "DAHTk09ZvVQ:1", "DAHcqBhXko0:1", "DAHcXIJrbAo:1", "DAHYhbsJ50o:1"}
 # Background colours a reviewer can ask for. Light tones, because the text on the certificate is black.
@@ -248,6 +252,7 @@ class CertSpec:
     about: str = ""              # program description from the Volunteering Menu; same use
     about_note: str = ""         # what was read from the description, shown in the reply
     topic: str = ""              # words that describe the event when its name matches no design
+    pictures: dict = field(default_factory=dict)  # pictures made for this event or approved earlier: {"person": {...}, "back": {...}}
     reads_name_box: bool = False  # the caller places the recipient name from the returned "Name box"
 
     @classmethod
@@ -289,6 +294,7 @@ class El:
     font_size: float = 0.0
     color: str = ""
     font_ref: str = ""
+    runs: list[str] = field(default_factory=list)  # the text in pieces of one style each
 
 
 # ======================================================================= templates
@@ -352,7 +358,7 @@ def rank_looks(pool: list[dict], spec: CertSpec, used: dict[str, float]) -> list
 
     def fitting() -> list[dict]:
         scored = [(fit(i, spec), i) for i in pool]
-        return [i for f, i in sorted((x for x in scored if any(x[0])), key=lambda x: (*(-n for n in x[0]), used.get(look_key(x[1]), 0.0)))]
+        return [i for f, i in sorted((x for x in scored if any(x[0])), key=lambda x: (*(-n for n in x[0]), look_key(x[1]) in NO_FOOTER, used.get(look_key(x[1]), 0.0)))]
 
     general = sorted((i for i in pool if i.get("general")), key=lambda i: used.get(look_key(i), 0.0))
     out: list[dict] = []
@@ -395,6 +401,10 @@ def find_topic(cfg: dict, spec: CertSpec) -> tuple[str, int, int]:
 
 
 def look_reason(spec: CertSpec) -> str:
+    if spec.pictures:
+        shown = " and ".join({"person": "person", "back": "background"}[k] for k in ("person", "back") if k in spec.pictures)
+        rest = f", {spec.scene_id[7:]} background" if spec.scene_id.startswith("colour:") else ""
+        return f"made for this event with our own {shown} picture{'s' if len(spec.pictures) > 1 else ''}{rest}"
     item = next((i for i in VOLUNTEER_POOL + STUDENT_POOL if look_key(i) == spec.look_id), None)
     if not item:
         return ""
@@ -861,6 +871,7 @@ def collect_elements(obj: Any) -> tuple[list[El], list[str]]:
             font_size, color = _font_of(node)
             els.append(El(
                 loc, text, kind, font_size=font_size, color=color, font_ref=_font_ref_of(node),
+                runs=[str(r.get("characters") or "") for r in node.get("textRegions") or [] if isinstance(r, dict)],
                 width=_num(node, "width", "w"), height=_num(node, "height", "h"),
                 left=_num(node, "left", "x"), top=_num(node, "top", "y"), page_id=page_id,
             ))
@@ -945,6 +956,31 @@ def _simulate(text: str, ops: list[tuple[str, str]]) -> str:
     return text
 
 
+def _mark_pieces(runs: list[str], body: str, m: "re.Match", new_name: str) -> list[tuple[str, str]]:
+    """The old name and its marks can have different styles ("Everest '" normal, "Learning Wall’" bold). Canva changes text only inside
+    one style, so then the name and each wrong mark are changed on their own. Empty list: one change is enough, or it is not possible."""
+    old = m.group("work")
+    if not runs or "".join(runs) != body or any(m.group(0) in r for r in runs) or body.count(old) != 1 or not any(old in r for r in runs):
+        return []
+    out = []
+    for mark, pos, good in ((m.group("open"), m.start("open"), "‘"), (m.group("close"), m.start("close"), "’")):
+        if mark == good:
+            continue
+        at = 0
+        for run in runs:
+            if at <= pos < at + len(run):
+                break
+            at += len(run)
+        k = pos - at
+        # the shortest text around the mark, inside its own style, that occurs only once
+        spans = [(a, k + 1) for a in range(k, -1, -1)] + [(0, b) for b in range(k + 2, len(run) + 1)]
+        a, b = next(((a, b) for a, b in spans if body.count(run[a:b]) == 1), (0, 0))
+        if not b:
+            return []
+        out.append((run[a:b], run[a:k] + good + run[k + 1:b]))
+    return [*out, (old, new_name)]
+
+
 def plan_body_ops(body_el: El, spec: CertSpec) -> tuple[list[dict], list[str]]:
     """Piece-by-piece find_and_replace keeps the template's bold program name; full replace is the fallback."""
     body = body_el.text
@@ -960,6 +996,8 @@ def plan_body_ops(body_el: El, spec: CertSpec) -> tuple[list[dict], list[str]]:
             old_name = m.group("work")
             if m.group(0) == f"‘{old_name}’" and body.count(old_name) == 1:
                 pieces.append((old_name, spec.work_name))  # the marks can have another weight, so only the name is replaced
+            elif (marks := _mark_pieces(body_el.runs, body, m, spec.work_name)):
+                pieces += marks
             else:
                 pieces.append((m.group(0), new_quoted))
         if m.start() and not body[m.start() - 1].isspace():
@@ -977,6 +1015,10 @@ def plan_body_ops(body_el: El, spec: CertSpec) -> tuple[list[dict], list[str]]:
                 own_line = body[:wm.start("word")].endswith("\n")
                 # Start the date on its own line, so a year is never left alone at the end.
                 new_tail = f"{spec.word}{' ' if own_line else chr(10)}{new_phrase}"
+                line = f"{body[:m.start()].rsplit(chr(10), 1)[-1]}{new_quoted}"
+                fits = body_el.width / (0.55 * body_el.font_size) if body_el.width and body_el.font_size else 0
+                if not own_line and fits and len(line) <= fits < len(f"{line} {spec.word}") + 1:
+                    new_tail = f"\n{spec.word} {new_phrase}"  # the word would stand alone on a line, so it goes to the date
                 if old_tail != new_tail:
                     pieces.append((old_tail, new_tail))
         elif dm and new_phrase and old_phrase != new_phrase:
@@ -1938,6 +1980,108 @@ def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) 
             _cancel_txn(sess, txn)
 
 
+PICTURE_BASE = (_USE_LATER, 3)  # layout for our own pictures: person on the left, all text on the right
+SIGN_TEXT = re.compile(r"\s*thank\s*you\s*!*\s*", re.I)
+
+
+def place_pictures(sess: Any, design_id: str, pics: dict, pid: Optional[str]) -> None:
+    """Put our own person and/or background into OUR OWN one-page copy. The text and signature block are not touched."""
+    if design_id in {i["id"] for i in VOLUNTEER_POOL + STUDENT_POOL} or _count_design_pages(sess, design_id) != 1:
+        raise CanvaError("only a fresh one-page copy can get new pictures")
+    _progress(pid, "Adding the pictures", ", ".join(pics), "edit")
+    txn, _, _, data = _open_transaction(sess, design_id, pid, page_index=1)
+    try:
+        node = page_node(data, 1)
+        w, h = page_size(data, 1)
+        parts = page_parts(node, w, h)
+        if len(parts["people"]) != 1:
+            raise CanvaError("the person is not a separate picture in this design")
+        old = parts["people"][0]
+        x0, y0, x1, _ = _box(old)
+        drop, keep, spots = [], list(parts["text"]), []
+        if pics.get("back"):
+            drop += [*([parts["background"]] if parts["background"] else []), *parts["decor"]]
+            p = pics["back"]
+            zoom = max(w / p["w"], h / p["h"])
+            bw, bh = p["w"] * zoom, p["h"] * zoom
+            spots.append((p["asset"], (w - bw) / 2, (h - bh) / 2, bw, bh))
+        if pics.get("person"):
+            drop.append(old)
+            for el in list(keep):  # "Thank You" on the old person's card
+                b = _box(el)
+                if SIGN_TEXT.fullmatch("".join(_strings_under({"textRegions": el.get("textRegions")}))) and _overlap(b, _box(old)) > 0.5 * (b[2] - b[0]) * (b[3] - b[1]):
+                    keep.remove(el)
+                    drop.append(el)
+            p = pics["person"]
+            left, right = max(0.0, x0), min(w, x1)
+            zoom = min((right - left) / p["w"], (h - max(150.0, y0)) / p["h"])
+            pw, ph = p["w"] * zoom, p["h"] * zoom
+            spots.append((p["asset"], (left + right - pw) / 2, h - ph, pw, ph))
+        else:
+            keep.append(old)
+        if not pics.get("back"):
+            keep += [*([parts["background"]] if parts["background"] else []), *parts["decor"]]
+        order = {e["locator_id"]: n for n, e in enumerate(node["elements"])}
+        keep.sort(key=lambda e: order[e["locator_id"]])
+        lift = keep if pics.get("back") else parts["text"]
+        ops = [{"type": "delete_element", "locator_id": e["locator_id"]} for e in drop]
+        ops += [{"type": "insert_fill", "page_id": node["id"], "asset_type": "image", "asset_id": a, "alt_text": "Certificate artwork",
+                 "left": round(l, 1), "top": round(t, 1), "width": round(pw, 1), "height": round(ph, 1)} for a, l, t, pw, ph in spots]
+        lift_ids = {e["locator_id"] for e in lift} - {e["locator_id"] for e in drop}
+        ops += [{"type": "layer_element", "locator_id": e["locator_id"], "position": "front"} for e in keep if e["locator_id"] in lift_ids]
+        _edit(sess, txn, ops, pid, page_index=1)
+        after = page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=1), 1)
+        shown = {_picture(e).get("mediaId") for e in after["elements"]}
+        left_over = {e["locator_id"] for e in after["elements"]} & {e["locator_id"] for e in drop}
+        gone = {e["locator_id"] for e in keep} - {e["locator_id"] for e in after["elements"]}
+        if left_over or gone or not {p["asset"] for p in pics.values()} <= shown:
+            raise CanvaError("Canva did not place the new pictures correctly")
+        _commit(sess, txn, pid)
+        txn = ""
+    finally:
+        if txn:
+            _cancel_txn(sess, txn)
+
+
+def approved_art_suits(spec: CertSpec) -> bool:
+    """True when an approved design has a person AND a background made for this kind of event."""
+    for item in VOLUNTEER_POOL:
+        key = look_key(item)
+        words = {str(w).lower() for t in (event_words(spec), spec.program, spec.topic) for w in matched_words(item, t)}
+        if key == "DAHSvJh780o:1":  # plain blue shapes: right for card making, but nothing on it says Christmas or New Year
+            words -= SEASON_WORDS
+        if words and key in SCENES:
+            return True
+    return False
+
+
+def wants_new_pictures(spec: CertSpec) -> bool:
+    """Fixed rule: only when nothing was asked for by hand and no approved design has both a person and a background for the event."""
+    return bool(picture_service.ENABLED and spec.cert_type == "volunteer" and not spec.target_design_id and not (spec.theme or spec.variant or spec.who or spec.back_colour)
+                and not approved_art_suits(spec))
+
+
+def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str]) -> tuple[dict, dict, str, int, int]:
+    """(pictures already in the library, new ones still to upload, a note for the reply, tokens in, tokens out)."""
+    if not wants_new_pictures(spec):
+        return {}, {}, "", 0, 0
+    title = f"{event_words(spec).strip(' |')} | {spec.program}".strip(" |")
+    i_t = o_t = 0
+    try:
+        ready = picture_service.find(title)
+        if ready:
+            return ready, {}, "", 0, 0
+        _progress(pid, "Making a new picture", spec.work_name, "edit")
+        brief, i_t, o_t = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, spec.about)
+        made = picture_service.make(brief, spec.work_name)
+        if not made:
+            raise RuntimeError("no picture was good enough")
+        return {}, {"made": made, "brief": brief}, "", i_t, o_t
+    except Exception as err:
+        print(f"[cert] no new picture: {err}", flush=True)
+        return {}, {}, f"a new picture was wanted but not made ({str(err)[:140]}), so an approved design is used", i_t, o_t
+
+
 def make_new_design(sess: Any, design_id: str, edit_url: str, spec: CertSpec, pid: Optional[str], avoid: str = "") -> tuple[str, str, list[str]]:
     """Try up to four scenes. If none works, the approved design is used as it is, and the reply says so."""
     spec.scene_id = ""
@@ -1971,6 +2115,8 @@ def make_new_design(sess: Any, design_id: str, edit_url: str, spec: CertSpec, pi
             if _count_design_pages(sess, design_id) != 1:  # the borrowed page is stuck: start again from a clean copy
                 src, page = spec.look_id.rsplit(":", 1)
                 design_id, edit_url = _open_copy(sess, src, int(page), pid)
+                if spec.pictures:
+                    place_pictures(sess, design_id, spec.pictures, pid)
             continue
         spec.scene_id = scene
         with STORE.design_turn() as (_, mark):
@@ -2016,6 +2162,14 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
                            "formatting": {"font_size": int(max(20.0, body.font_size * 0.9))}}], pid, page_index=page)
         els = read()
         body = next((e for e in els if e.locator_id == body.locator_id), None)
+    now = {e.locator_id: e for e in els}
+    who, above, under = (now.get(roles[r].locator_id) if roles.get(r) else None for r in ("name", "greeting", "body"))
+    if shown.strip() and who and above and under and above.top + above.height < under.top:  # a long name or sentence: keep equal air above and below the name
+        room = (under.top - (above.top + above.height)) - who.height
+        if room > 0 and min(who.top - (above.top + above.height), under.top - (who.top + who.height)) < min(16, room / 2 - 1):
+            _edit(sess, txn, [{"type": "position_element", "locator_id": who.locator_id, "left": round(who.left, 1),
+                               "top": round(above.top + above.height + room / 2, 1)}], pid, page_index=page)
+            els = read()
     problems = [p for p in check_draft(els, roles, spec, shown, w, h) if p not in accepted]
     _progress(pid, "Rendering preview", name, "read")
     preview = _preview_url(_read_txn(sess, design_id, txn, ["thumbnails"], page_index=page))
@@ -2046,13 +2200,26 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
     elif reuse_design:  # the draft expired but its copy is still in Canva; do not make a second one
         design_id, edit_url, target_page = reuse_design, reuse_url, 1
     else:
-        fast = _try_autofill(sess, entry, spec, name, pid)
+        fast = None if spec.pictures else _try_autofill(sess, entry, spec, name, pid)
         if fast:
             fast.update(template_key=tpl_key, page=1)
             return fast
+        if spec.pictures.get("person"):  # our own person stands in a layout with room for the text
+            sources = [PICTURE_BASE]
         (design_id, edit_url), used = _first_that_opens(sources, lambda src, p: _open_copy(sess, src, p, pid))
         _remember_look(spec, used)
-        if (MIX_DESIGNS or spec.back_colour) and from_pool and spec.look_id:
+        if spec.pictures:
+            try:
+                place_pictures(sess, design_id, spec.pictures, pid)
+            except Exception as err:
+                print(f"[cert] could not use the new pictures: {err}", flush=True)
+                spec.pictures, spec.look_id = {}, ""
+                out = build_preview(sess, spec, name, pid, avoid_scene=avoid_scene)
+                out["look"] += f"; the new pictures could not be placed ({str(err)[:120]})"
+                return out
+        if spec.pictures.get("back"):
+            spec.scene_id = ""
+        elif (MIX_DESIGNS or spec.back_colour) and from_pool and spec.look_id:
             design_id, edit_url, mix_notes = make_new_design(sess, design_id, edit_url, spec, pid, avoid=avoid_scene)
         if used[0] != entry["design_id"]:
             entry = {k: v for k, v in entry.items() if k not in ("name_hint", "name_locator_id")}
@@ -2684,6 +2851,10 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                     about_back = bool(plan["back"] or SCENE_ONLY_RE.search(wishes(feedback)))
                     only_scene = bool(old.look_id and (MIX_DESIGNS or plan["back"]) and not spec.target_design_id and about_back
                                       and not plan["who"] and (plan["back"] or not PERSON_RE.search(wishes(feedback))))
+                    if old.pictures:  # CST did not want what is replaced here, so it never comes back
+                        keep = "person" if only_scene else "back" if plan["who"] and not about_back else ""
+                        spec.pictures = {k: v for k, v in old.pictures.items() if k == keep}
+                        picture_service.reject({k: v for k, v in old.pictures.items() if k != keep})
                     spec.who = plan["who"] or old.who
                     spec.back_colour = plan["back"] or ("" if about_back else old.back_colour or (old.scene_id[7:] if old.scene_id.startswith("colour:") else ""))
                     spec.keep_scene = "" if about_back else old.scene_id  # only the person changes: the background stays
@@ -2695,6 +2866,8 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                     txn = out["transaction_id"]
                     if not txn:
                         raise CanvaError("this template type cannot be revised")
+                    if spec.pictures:
+                        picture_service.link(spec.pictures, out["design_id"])
                     if plan["who"]:
                         changed.append(f"the person is now a {plan['who'][0]}")
                     if plan["back"] and spec.scene_id.startswith("colour:"):
@@ -2823,6 +2996,9 @@ def _preview_reply(spec: CertSpec, out: dict) -> str:
     return "\n".join(lines) + more
 
 
+PICTURE_OK_RE = re.compile(r"^\s*CST Approved Canva Design ID\s*:\s*(D[A-Za-z0-9_-]{8,})", re.I | re.M)
+
+
 def handle_message(
     message: str,
     history: Optional[list[dict]],
@@ -2835,6 +3011,10 @@ def handle_message(
 
     Returns None when the message is not a certificate action, so the caller can use normal chat.
     """
+    shown_ok = PICTURE_OK_RE.search(message)
+    if shown_ok:  # TE-Certificate sends this line when CST approves a certificate
+        n = picture_service.approve(shown_ok.group(1))
+        return CertResult(f"Certificate approved. {n} new picture{'s' if n != 1 else ''} added to the library.", status="done")
     message, program, about = split_menu_info(message)
     job = STORE.get(job_key)
     status = (job or {}).get("status")
@@ -2878,16 +3058,31 @@ def handle_message(
 
     t0 = time.time()
     try:
+        to_upload: dict = {}
+        picture_note = ""
+        if not revising:  # everything that needs time and no Canva comes first
+            spec.program, spec.about = program or spec.program, about or spec.about
+            spec.topic, a, b = find_topic(cfg, spec)
+            i_t, o_t = i_t + a, o_t + b
+            spec.pictures, to_upload, picture_note, a, b = prepare_pictures(cfg, spec, progress_id)
+            i_t, o_t = i_t + a, o_t + b
         with mcp_session(connector) as sess:
             if revising:
                 out = revise_preview(sess, job, spec, progress_id)
             else:
                 if status == "preview" and job.get("transaction_id"):
                     _cancel_txn(sess, job["transaction_id"])  # a new request replaces the old draft
-                spec.program, spec.about = program or spec.program, about or spec.about
-                spec.topic, a, b = find_topic(cfg, spec)
-                i_t, o_t = i_t + a, o_t + b
+                if to_upload:
+                    try:
+                        spec.pictures = picture_service.upload_and_add(lambda t, a: call(sess, t, a), to_upload["made"], to_upload["brief"], spec.work_name)
+                    except Exception as err:
+                        print(f"[cert] picture upload failed: {err}", flush=True)
+                        picture_note = f"the new picture could not be uploaded to Canva ({str(err)[:140]}), so an approved design is used"
                 out = build_preview(sess, spec, spec.names[0] if spec.names else " ", progress_id)
+                if picture_note:
+                    out["look"] += f"; {picture_note}"
+                if spec.pictures:
+                    picture_service.link(spec.pictures, out["design_id"])
     except Exception as err:
         print(f"[cert] preview failed: {err}", flush=True)
         hint = ""
