@@ -158,13 +158,13 @@ class ChatCompletionRequest(BaseModel):
 
 def _resolve_chat_backend(
     model_name: Optional[str], user: dict
-) -> tuple[OpenAI, str, str, bool]:
-    """Return (OpenAI client, upstream model id, system prefix, is_cloud)."""
+) -> tuple[OpenAI, str, str, bool, bool]:
+    """Return (OpenAI client, upstream model id, system prefix, is_cloud, is_ollama)."""
     requested = (model_name or "").strip() or OLLAMA_PROMPT_MODEL
     ocr_models = load_models()
     if requested in ocr_models:
         m = ocr_models[requested]
-        return OpenAI(base_url=m["url"], api_key="none", timeout=180), m["model"], "", False
+        return OpenAI(base_url=m["url"], api_key="none", timeout=180), m["model"], "", False, False
 
     target = resolve_prompt_target(requested, False, user)
     chosen = target["chosen"]
@@ -184,9 +184,10 @@ def _resolve_chat_backend(
             api_key=(cloud_cfg.get("api_key") or "none").strip() or "none",
             timeout=180,
         )
-    else:
-        client = OpenAI(base_url=f"{OLLAMA_URL}/v1", api_key="ollama", timeout=180)
-    return client, chosen, system_prefix, is_cloud
+        return client, chosen, system_prefix, is_cloud, False
+
+    client = OpenAI(base_url=f"{OLLAMA_URL}/v1", api_key="ollama", timeout=180)
+    return client, chosen, system_prefix, is_cloud, True
 
 
 def _record_chat_usage(
@@ -227,7 +228,7 @@ def chat_completions(
     if not req.messages:
         raise HTTPException(status_code=400, detail="messages must be a non-empty list")
 
-    client, upstream_model, system_prefix, is_cloud = _resolve_chat_backend(req.model, user)
+    client, upstream_model, system_prefix, is_cloud, is_ollama = _resolve_chat_backend(req.model, user)
     messages = list(req.messages)
     if system_prefix:
         messages.insert(0, {"role": "system", "content": system_prefix})
@@ -241,10 +242,19 @@ def chat_completions(
         kwargs["temperature"] = req.temperature
     if req.max_tokens is not None:
         kwargs["max_tokens"] = req.max_tokens
+    extra_body: dict[str, Any] = {}
     if req.model_extra:
         for k, v in req.model_extra.items():
-            if k not in kwargs and v is not None:
+            if v is None or k in kwargs:
+                continue
+            if k == "think":
+                extra_body["think"] = v
+            else:
                 kwargs[k] = v
+    if is_ollama and "reasoning_effort" not in kwargs and "think" not in extra_body:
+        extra_body["think"] = False
+    if extra_body:
+        kwargs["extra_body"] = extra_body
 
     t0 = time.time()
     if req.stream:
@@ -283,6 +293,14 @@ def chat_completions(
     p_tok = int(usage.prompt_tokens or 0) if usage else 0
     c_tok = int(usage.completion_tokens or 0) if usage else 0
     reply_text = (resp.choices[0].message.content or "") if resp.choices else ""
+    if resp.choices and not reply_text and not getattr(resp.choices[0].message, "tool_calls", None):
+        msg = resp.choices[0].message
+        has_reasoning = bool(getattr(msg, "reasoning", None) or getattr(msg, "reasoning_content", None) or (msg.model_extra or {}).get("reasoning"))
+        print(
+            f"[v1:chat] empty content from {upstream_model} "
+            f"(finish={resp.choices[0].finish_reason}, has_reasoning={has_reasoning}, completion_tokens={c_tok})",
+            flush=True,
+        )
     _record_chat_usage(user, key, upstream_model, p_tok, c_tok, time.time() - t0, reply_text, is_cloud)
     return resp.model_dump()
 
