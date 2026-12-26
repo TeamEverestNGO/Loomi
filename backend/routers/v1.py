@@ -1,11 +1,16 @@
-"""External developer API endpoints (/v1/models, /v1/skills, /v1/ocr, /v1/ocr/multi)."""
-from typing import Optional
+"""External developer API endpoints (/v1/models, /v1/skills, /v1/chat/completions, /v1/ocr, /v1/ocr/multi)."""
+import time
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from openai import OpenAI
+from pydantic import BaseModel, ConfigDict
 
 import db
-from backend.config import load_models
+from backend.config import OLLAMA_PROMPT_MODEL, OLLAMA_URL, load_models
 from backend.deps import get_current_user, require_user
+from backend.services.llm_client import list_text_models, resolve_prompt_target
 from backend.services.ocr_engine import execute_ocr_multi_upload, execute_ocr_upload
 
 router = APIRouter(tags=["v1"])
@@ -88,22 +93,42 @@ def _resolve_v1_target(
 
 
 @router.get("/v1/models")
+@router.get("/api/v1/models")
 def v1_models(user_and_key=Depends(get_current_user)):
-    """OpenAI-compatible models list, prioritizing Chandra 2 and including accessible skills."""
+    """OpenAI-compatible models list, including OCR models, text models, and accessible skills."""
     user, _ = user_and_key
     models = load_models()
-    data = [
-        {
-            "id": m["id"],
-            "object": "model",
-            "created": 1700000000,
-            "owned_by": "chandra-ocr",
-            "permission": [],
-            "root": m["id"],
-            "parent": None,
-        }
-        for m in models.values()
-    ]
+    seen: set[str] = set()
+    data = []
+    for m in models.values():
+        seen.add(m["id"])
+        data.append(
+            {
+                "id": m["id"],
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "chandra-ocr",
+                "permission": [],
+                "root": m["id"],
+                "parent": None,
+            }
+        )
+    for tm in list_text_models(user):
+        tid = tm.get("id")
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        data.append(
+            {
+                "id": tid,
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": tm.get("provider") or "ollama",
+                "permission": [],
+                "root": tid,
+                "parent": None,
+            }
+        )
     if user:
         for s in db.list_skilled_models(user["id"]):
             data.append(
@@ -119,6 +144,147 @@ def v1_models(user_and_key=Depends(get_current_user)):
                 }
             )
     return {"object": "list", "data": data}
+
+
+class ChatCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: Optional[str] = None
+    messages: list[dict[str, Any]]
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
+    stream: bool = False
+
+
+def _resolve_chat_backend(
+    model_name: Optional[str], user: dict
+) -> tuple[OpenAI, str, str, bool]:
+    """Return (OpenAI client, upstream model id, system prefix, is_cloud)."""
+    requested = (model_name or "").strip() or OLLAMA_PROMPT_MODEL
+    ocr_models = load_models()
+    if requested in ocr_models:
+        m = ocr_models[requested]
+        return OpenAI(base_url=m["url"], api_key="none", timeout=180), m["model"], "", False
+
+    target = resolve_prompt_target(requested, False, user)
+    chosen = target["chosen"]
+    cloud_cfg = target.get("cloud_cfg")
+    is_cloud = bool(target.get("is_cloud"))
+
+    sys_parts = []
+    if target.get("skill_prompt"):
+        sys_parts.append(target["skill_prompt"])
+    if target.get("knowledge"):
+        sys_parts.append(f"Reference knowledge:\n{target['knowledge']}")
+    system_prefix = "\n\n".join(sys_parts)
+
+    if cloud_cfg and (cloud_cfg.get("endpoint_url") or "").strip():
+        client = OpenAI(
+            base_url=cloud_cfg["endpoint_url"].strip(),
+            api_key=(cloud_cfg.get("api_key") or "none").strip() or "none",
+            timeout=180,
+        )
+    else:
+        client = OpenAI(base_url=f"{OLLAMA_URL}/v1", api_key="ollama", timeout=180)
+    return client, chosen, system_prefix, is_cloud
+
+
+def _record_chat_usage(
+    user: dict,
+    key: Optional[dict],
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    took: float,
+    reply_text: str,
+    is_cloud: bool,
+) -> None:
+    total = prompt_tokens + completion_tokens
+    if is_cloud and total > 0:
+        db.increment_user_cloud_usage(user["id"], total)
+    if key and key.get("id"):
+        db.record_extraction(
+            user_id=user["id"],
+            api_key_id=key["id"],
+            filename="chat/completions",
+            model=model,
+            method="chat-api",
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            took_seconds=took,
+            text=reply_text,
+        )
+
+
+@router.post("/v1/chat/completions")
+@router.post("/api/v1/chat/completions")
+def chat_completions(
+    req: ChatCompletionRequest,
+    user_and_key=Depends(require_user),
+):
+    """OpenAI-compatible chat completions endpoint backed by Ollama, cloud models, skills, and Dots."""
+    user, key = user_and_key
+    if not req.messages:
+        raise HTTPException(status_code=400, detail="messages must be a non-empty list")
+
+    client, upstream_model, system_prefix, is_cloud = _resolve_chat_backend(req.model, user)
+    messages = list(req.messages)
+    if system_prefix:
+        messages.insert(0, {"role": "system", "content": system_prefix})
+
+    kwargs: dict[str, Any] = {
+        "model": upstream_model,
+        "messages": messages,
+        "stream": req.stream,
+    }
+    if req.temperature is not None:
+        kwargs["temperature"] = req.temperature
+    if req.max_tokens is not None:
+        kwargs["max_tokens"] = req.max_tokens
+    if req.model_extra:
+        for k, v in req.model_extra.items():
+            if k not in kwargs and v is not None:
+                kwargs[k] = v
+
+    t0 = time.time()
+    if req.stream:
+        kwargs.setdefault("stream_options", {"include_usage": True})
+        try:
+            stream_resp = client.chat.completions.create(**kwargs)
+        except Exception as err:
+            raise HTTPException(status_code=502, detail=f"Upstream LLM error: {err}")
+
+        def _event_stream():
+            chunks_text: list[str] = []
+            p_tok = 0
+            c_tok = 0
+            try:
+                for chunk in stream_resp:
+                    if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                        chunks_text.append(chunk.choices[0].delta.content)
+                    if getattr(chunk, "usage", None):
+                        p_tok = int(chunk.usage.prompt_tokens or 0)
+                        c_tok = int(chunk.usage.completion_tokens or 0)
+                    yield f"data: {chunk.model_dump_json()}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                _record_chat_usage(
+                    user, key, upstream_model, p_tok, c_tok, time.time() - t0, "".join(chunks_text), is_cloud
+                )
+
+        return StreamingResponse(_event_stream(), media_type="text/event-stream")
+
+    try:
+        resp = client.chat.completions.create(**kwargs)
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=f"Upstream LLM error: {err}")
+
+    usage = resp.usage
+    p_tok = int(usage.prompt_tokens or 0) if usage else 0
+    c_tok = int(usage.completion_tokens or 0) if usage else 0
+    reply_text = (resp.choices[0].message.content or "") if resp.choices else ""
+    _record_chat_usage(user, key, upstream_model, p_tok, c_tok, time.time() - t0, reply_text, is_cloud)
+    return resp.model_dump()
 
 
 @router.get("/v1/skills")
