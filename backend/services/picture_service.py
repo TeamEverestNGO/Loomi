@@ -8,6 +8,7 @@ Turn on with CERT_NEW_PICTURES=1. Check the Canva upload with: python -m backend
 """
 from __future__ import annotations
 
+import base64
 import fcntl
 import json
 import os
@@ -28,6 +29,9 @@ from backend.config import OLLAMA_URL
 ENABLED = os.getenv("CERT_NEW_PICTURES", "0").strip().lower() in ("1", "true", "yes", "on")
 DIR = Path(os.getenv("CERT_PICTURE_DIR") or Path.home() / "te-pictures")
 PYTHON = os.getenv("CERT_PICTURE_PYTHON") or str(DIR / ".venv/bin/python")
+# Loomi in Docker has no graphics card: then picture_worker.py on the host makes the pictures, and DIR is only for the library.
+WORKER_URL = os.getenv("CERT_PICTURE_URL", "").rstrip("/")
+WORKER_TOKEN = os.getenv("CERT_PICTURE_TOKEN", "").strip()
 PER_DAY = int(os.getenv("CERT_NEW_PICTURES_PER_DAY", "5"))
 MAX_SECONDS = int(os.getenv("CERT_PICTURE_SECONDS", "300"))
 START_GB = 45.0  # needed before the picture model is loaded
@@ -81,7 +85,7 @@ def say(text: str) -> None:
     print(f"[pictures] {text}", flush=True)
 
 
-say(f"new pictures are {'ON' if ENABLED else 'OFF (set CERT_NEW_PICTURES=1 to use them)'}; folder {DIR}")
+say(f"new pictures are {'ON' if ENABLED else 'OFF (set CERT_NEW_PICTURES=1 to use them)'}; folder {DIR}; made {'by the worker at ' + WORKER_URL if WORKER_URL else 'on this machine'}")
 
 
 # ---------------------------------------------------------------- library
@@ -197,12 +201,35 @@ def unload_text_model() -> None:
         time.sleep(1)
 
 
+def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
+    """Let the worker on the host make the pictures and save them here."""
+    try:
+        r = requests.post(f"{WORKER_URL}/make", json={k: job[k] for k in ("person", "back", "seed", "event")},
+                          headers={"X-Picture-Token": WORKER_TOKEN}, timeout=(5, MAX_SECONDS + 120))
+    except Exception as err:
+        raise RuntimeError(f"the picture worker at {WORKER_URL} does not answer ({type(err).__name__})") from None
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code != 200:
+        raise RuntimeError(f"picture worker: {body.get('error') or 'HTTP ' + str(r.status_code)}")
+    done = {}
+    for kind, p in (body.get("pictures") or {}).items():
+        if kind in ("person", "back"):
+            (out / f"{kind}.png").write_bytes(base64.b64decode(p["png"]))
+            done[kind] = {"file": str(out / f"{kind}.png"), "w": int(p["w"]), "h": int(p["h"])}
+    say(f"the worker made {', '.join(done) or 'nothing usable'}")
+    return done
+
+
 def make(brief: dict, event: str) -> dict[str, dict]:
     """Make the two pictures. Returns {"person": {"file", "w", "h"}, "back": {...}} with only the good ones. Raises when it cannot run."""
     worker = DIR / "make_picture.py"
-    for need in (worker, Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
+    for need in () if WORKER_URL else (worker, Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
         if not need.exists():
             raise RuntimeError(f"{need} is missing")
+    DIR.mkdir(parents=True, exist_ok=True)
     with open(DIR / "job.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -212,9 +239,10 @@ def make(brief: dict, event: str) -> dict[str, dict]:
             if c.execute("SELECT count(*) FROM runs WHERE at>?", (time.time() - 86400,)).fetchone()[0] >= PER_DAY:
                 raise RuntimeError(f"the limit of {PER_DAY} new pictures a day is reached")
             c.execute("INSERT INTO runs VALUES (?)", (time.time(),))
-        unload_text_model()
-        if free_gb() < START_GB:
-            raise RuntimeError(f"only {free_gb():.0f} GB memory is free, {START_GB:.0f} GB is needed")
+        if not WORKER_URL:
+            unload_text_model()
+            if free_gb() < START_GB:
+                raise RuntimeError(f"only {free_gb():.0f} GB memory is free, {START_GB:.0f} GB is needed")
         out = DIR / "made" / time.strftime("%Y%m%d-%H%M%S")
         out.mkdir(parents=True, exist_ok=True)
         job = {"person": PERSON_PROMPT.format(person=brief["person"], clothes=brief["clothes"]),
@@ -223,6 +251,8 @@ def make(brief: dict, event: str) -> dict[str, dict]:
         (out / "job.json").write_text(json.dumps({**job, "event": event}, indent=1), "utf-8")
         say(f"making pictures for “{event}”: {brief['person']}, wearing {brief['clothes']}; {brief['colour']} background with {', '.join(brief['things'])}")
         started = time.time()
+        if WORKER_URL:
+            return _ask_worker({**job, "event": event}, out)
         with open(out / "log.txt", "w") as log:
             p = subprocess.Popen([PYTHON, str(worker), str(out / "job.json")], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=str(DIR))
             why = ""
@@ -312,9 +342,22 @@ def _test() -> None:
     test = Path("/tmp/te_upload_test.png")
     row = b"\0" + bytes((217, 194, 245)) * 300
     test.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 300, 200, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row * 200)) + chunk(b"IEND", b""))
-    for need in (DIR / "make_picture.py", Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
-        print("OK     " if need.exists() else "MISSING", need)
-    print(f"Memory free: {free_gb():.0f} GB. New pictures are {'ON' if ENABLED else 'OFF'}.")
+    try:
+        with _db():
+            print("OK      library folder can be written:", DIR)
+    except Exception as err:
+        print(f"PROBLEM library folder {DIR}: {err}")
+    if WORKER_URL:
+        try:
+            r = requests.get(f"{WORKER_URL}/health", headers={"X-Picture-Token": WORKER_TOKEN}, timeout=10)
+            print("OK      worker answers:" if r.status_code == 200 and r.json().get("ok") else "PROBLEM worker:", r.text[:300])
+        except Exception as err:
+            print(f"PROBLEM worker {WORKER_URL} does not answer: {err}")
+    else:
+        for need in (DIR / "make_picture.py", Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
+            print("OK     " if need.exists() else "MISSING", need)
+        print(f"Memory free: {free_gb():.0f} GB.")
+    print(f"New pictures are {'ON' if ENABLED else 'OFF'}.")
     for n in range(1, 200):
         c = db.get_mcp_connector(n, include_secrets=True)
         if c and "canva" in str(c.get("url") or "").lower():

@@ -3065,7 +3065,11 @@ def handle_message(
     """
     shown_ok = PICTURE_OK_RE.search(message)
     if shown_ok:  # TE-Certificate sends this line when CST approves a certificate
-        n = picture_service.approve(shown_ok.group(1))
+        try:
+            n = picture_service.approve(shown_ok.group(1))
+        except Exception as err:
+            print(f"[cert] the picture library could not be updated: {err}", flush=True)
+            return CertResult(f"Certificate approved, but the picture library could not be updated: {str(err)[:150]}", status="done")
         return CertResult(f"Certificate approved. {n} new picture{'s' if n != 1 else ''} added to the library.", status="done")
     message, program, about = split_menu_info(message)
     job = STORE.get(job_key)

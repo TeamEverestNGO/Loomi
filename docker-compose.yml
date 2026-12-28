@@ -42,9 +42,14 @@ services:
       CERT_IMAGE_API_URL: ${CERT_IMAGE_API_URL:-}
       CERT_IMAGE_API_KEY: ${CERT_IMAGE_API_KEY:-}
       CERT_IMAGE_MODEL: ${CERT_IMAGE_MODEL:-flux-schnell}
+      CERT_NEW_PICTURES: ${CERT_NEW_PICTURES:-0}
+      CERT_PICTURE_URL: ${CERT_PICTURE_URL:-}
+      CERT_PICTURE_TOKEN: ${CERT_PICTURE_TOKEN:-}
+      CERT_PICTURE_DIR: ${CERT_PICTURE_DIR:-/app/data/te-pictures}
     volumes:
       - chandra_data:/app/data
       - whisper_cache:/app/hf-cache
+      - /home/team_everest/te-pictures/library-data:/app/data/te-pictures
     networks:
       - default
       - supabase_loomi_net
