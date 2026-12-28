@@ -2135,7 +2135,16 @@ def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str], avoid: str =
         _progress(pid, "Making a new picture", spec.work_name, "edit")
         brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, about, spec.cert_type)
         i_t, o_t = i_t + a, o_t + b
-        made = {k: v for k, v in picture_service.make(brief, spec.work_name, spec.cert_type).items() if k in kinds and k not in ready}
+        until = time.time() + (PICTURE_WAIT_SECONDS if getattr(_long, "on", False) else 0)
+        while True:
+            try:
+                new = picture_service.make(brief, spec.work_name, spec.cert_type)
+                break
+            except RuntimeError as err:  # one certificate at a time makes pictures: wait for our turn
+                if "being made right now" not in str(err) or time.time() >= until:
+                    raise
+                time.sleep(5)
+        made = {k: v for k, v in new.items() if k in kinds and k not in ready}
         if not made:
             raise RuntimeError("no picture was good enough")
         return ready, {"made": made, "brief": brief}, "", i_t, o_t
@@ -3118,6 +3127,80 @@ def _preview_reply(spec: CertSpec, out: dict) -> str:
     return "\n".join(lines) + more
 
 
+# ---- long jobs. Cloudflare cuts every request after about 120 seconds, and making pictures can take longer.
+# TE-Certificate sends "Long Job ID: <id>". The work then runs in the background: Loomi answers before the limit with
+# "still working", and TE-Certificate asks again with the same id until the finished answer is there.
+LONG_JOB_RE = re.compile(r"^[ \t]*Long Job ID\s*:\s*([A-Za-z0-9-]{8,64})[ \t]*$\n?", re.I | re.M)
+WAIT_SECONDS = float(os.getenv("CERT_WAIT_SECONDS", "75"))  # must stay well below 120
+PICTURE_WAIT_SECONDS = 480.0  # how long one certificate waits while another one makes its pictures
+JOB_BEAT = 5.0
+JOB_LOST = 60.0
+_long = threading.local()
+
+
+def _long_db() -> sqlite3.Connection:
+    c = STORE._conn()
+    c.execute("CREATE TABLE IF NOT EXISTS long_jobs (id TEXT PRIMARY KEY, job_key TEXT, started REAL, beat REAL, result TEXT)")
+    return c
+
+
+def _long_sql(sql: str, args: tuple = ()) -> tuple[Optional[tuple], int]:
+    c = _long_db()
+    try:
+        with c:
+            cur = c.execute(sql, args)
+            return (cur.fetchone() if sql.startswith("SELECT") else None), cur.rowcount
+    finally:
+        c.close()
+
+
+def _start_long_job(jid: str, job_key: str, work: Any) -> None:
+    """Start the work once. The same id sent twice never makes a second certificate."""
+    now = time.time()
+    _long_sql("DELETE FROM long_jobs WHERE started<?", (now - 7 * 86400,))
+    if not _long_sql("INSERT OR IGNORE INTO long_jobs VALUES (?,?,?,?,NULL)", (jid, job_key, now, now))[1]:
+        return
+
+    def go() -> None:
+        _long.on = True
+        try:
+            res = work() or CertResult("I could not read this as a certificate request.", status="error")
+        except Exception as err:
+            print(f"[cert] long job {jid} failed: {err}", flush=True)
+            res = CertResult(f"I couldn't build the certificate: {str(err)[:300]}", status="error")
+        _long_sql("UPDATE long_jobs SET result=?, beat=? WHERE id=?", (json.dumps(asdict(res), default=str), time.time(), jid))
+        print(f"[cert] long job {jid} finished in {time.time() - now:.0f}s", flush=True)
+
+    def watch(t: threading.Thread) -> None:  # shows that the work is still alive
+        while t.is_alive():
+            _long_sql("UPDATE long_jobs SET beat=? WHERE id=?", (time.time(), jid))
+            t.join(JOB_BEAT)
+
+    worker = threading.Thread(target=go, daemon=True)
+    worker.start()
+    threading.Thread(target=watch, args=(worker,), daemon=True).start()
+
+
+def _wait_long_job(jid: str, job_key: str) -> CertResult:
+    until = time.time() + WAIT_SECONDS
+    while True:
+        row, _ = _long_sql("SELECT job_key, started, beat, result FROM long_jobs WHERE id=?", (jid,))
+        if not row:
+            return CertResult(f"Certificate job {jid}: unknown", status="error")
+        first_key, started, beat, result = row
+        if result:
+            res = CertResult(**json.loads(result))
+            if first_key != job_key and STORE.get(first_key):  # asked from another chat: later changes must work there too
+                STORE.put(job_key, STORE.get(first_key))
+            res.text += f"\n\nCertificate job {jid}: finished"
+            return res
+        if time.time() - beat > JOB_LOST:
+            return CertResult(f"Loomi was restarted while this certificate was being made. Please try again.\n\nCertificate job {jid}: finished", status="error")
+        if time.time() >= until:
+            return CertResult(f"Certificate job {jid}: still working ({time.time() - started:.0f}s)", status="working")
+        time.sleep(min(1.0, WAIT_SECONDS / 4))
+
+
 PICTURE_OK_RE = re.compile(r"^\s*CST Approved Canva Design ID\s*:\s*(D[A-Za-z0-9_-]{8,})", re.I | re.M)
 
 
@@ -3133,6 +3216,23 @@ def handle_message(
 
     Returns None when the message is not a certificate action, so the caller can use normal chat.
     """
+    asked = LONG_JOB_RE.search(message)
+    if not asked:
+        return _handle(message, history, cfg, connector, job_key, progress_id)
+    jid, rest = asked.group(1), LONG_JOB_RE.sub("", message)
+    if re.search(r"^\s*(?:Event Name|CST Feedback)\s*:", rest, re.I | re.M):  # the request itself; without it, only a question if the job is ready
+        _start_long_job(jid, job_key, lambda: _handle(rest, history, cfg, connector, job_key, progress_id))
+    return _wait_long_job(jid, job_key)
+
+
+def _handle(
+    message: str,
+    history: Optional[list[dict]],
+    cfg: dict,
+    connector: dict,
+    job_key: str,
+    progress_id: Optional[str] = None,
+) -> Optional[CertResult]:
     shown_ok = PICTURE_OK_RE.search(message)
     if shown_ok:  # TE-Certificate sends this line when CST approves a certificate
         try:
