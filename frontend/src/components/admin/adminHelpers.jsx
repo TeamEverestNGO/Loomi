@@ -6,7 +6,9 @@ export const AUTO_MS = 30000;
 
 export const parseDate = (s) => {
   if (!s) return null;
-  const d = new Date(s.includes('T') || s.includes('Z') ? s : s.replace(' ', 'T') + 'Z');
+  const raw = String(s).trim();
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const d = new Date((raw.includes('T') ? raw : raw.replace(' ', 'T')) + (hasTz ? '' : 'Z'));
   return isNaN(d) ? null : d;
 };
 

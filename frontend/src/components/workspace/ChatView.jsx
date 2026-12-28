@@ -18,6 +18,7 @@ import {
 import { TranscriptCard, TranscriptPanel } from '../chat/TranscriptView';
 import { ExtractionCard, ExtractionInline, ExtractionPanel } from '../chat/ExtractionView';
 import { PreviewStrip, SourceChips, TextResponse } from '../chat/TextResponse';
+import ImageCreation from '../chat/ImageCreation';
 import { AttachmentChip } from '../chat/AttachmentChip';
 import { RESPONSE_CSS } from '../chat/responseUi';
 
@@ -31,6 +32,9 @@ const FOLLOW_UP_IDEAS = {
 // Transcripts are parsed from the raw model output (timestamps intact); other
 // artifacts edit the cleaned text, as before.
 const baseTextOf = (art) => (art?.audio ? art.text || art.plain : art?.plain) || '';
+
+const IMAGE_INTENT_RE = /^\s*(?:please\s+)?(?:can you\s+)?(?:generate|create|make|draw|paint|design|render)\s+(?:an?\s+|some\s+|me\s+an?\s+)?(?:image|picture|photo|illustration|artwork|poster|banner|logo|wallpaper)\b/i;
+const isImageReq = (prompt, flag) => !!flag || IMAGE_INTENT_RE.test(prompt || '');
 
 function ArtifactList({ items, edits, openKey, onOpen }) {
   return (
@@ -296,10 +300,12 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
       .filter((m) => m.status === 'done' && m.text)
       .map((m) => ({ role: m.role, text: m.text }));
 
+    const wantsImage = isImageReq(q, composer?.imageGen);
+    const chosenLayout = composer?.imageGen ? composer?.imageLayout : undefined;
     setFollowUps((prev) => [
       ...prev,
       { id: uid, role: 'user', text: q, status: 'done' },
-      { id: aid, role: 'assistant', text: '', model: chosenModel, status: 'running', webSearch: !!composer?.webSearch, steps: [] },
+      { id: aid, role: 'assistant', text: '', model: chosenModel, status: 'running', webSearch: !!composer?.webSearch, image: wantsImage, imageLayout: chosenLayout, steps: [] },
     ]);
     setAsking(true);
     const progress = startProgressPoll('c', (steps) => {
@@ -316,6 +322,8 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
           model: chosenModel || undefined,
           history: historyPayload,
           web_search: !!composer?.webSearch,
+          generate_image: !!composer?.imageGen,
+          image_layout: composer?.imageGen ? composer?.imageLayout : undefined,
           mcp_ids: composer?.selectedMcpIds?.length ? composer.selectedMcpIds : undefined,
           extraction_id: conversation.extractionId || undefined,
           progress_id: progress.id,
@@ -360,6 +368,12 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
     fresh.current.add(`msg:${conversation.id}:${aid}`);
     const isAudio = fileList.some(isAudioOrVideoFile);
     const kindGuess = q ? 'answer' : isAudio ? 'transcript' : 'extraction';
+    const isImgEdit = !!composer?.imageGen && fileList.length === 1 && fileList[0].type?.startsWith('image/');
+    if (isImgEdit && !q) {
+      notify?.('Describe how you want to edit the attached image', 'error');
+      return;
+    }
+
     const filePreviews = fileList.map((f) => ({
       name: f.name,
       size: f.size,
@@ -375,27 +389,40 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
     setFollowUps((prev) => [
       ...prev,
       { id: uid, role: 'user', text: q || fileList.map((f) => f.name).join(', '), files: filePreviews, status: 'done' },
-      { id: aid, role: 'assistant', isExtraction: kindGuess !== 'answer', isAudio: kindGuess === 'transcript', text: '', model: 'Assistant', status: 'running', steps: [] },
+      { id: aid, role: 'assistant', isExtraction: !isImgEdit && kindGuess !== 'answer', isAudio: !isImgEdit && kindGuess === 'transcript', image: isImgEdit, imageLayout: isImgEdit ? composer?.imageLayout : undefined, text: '', model: isImgEdit ? 'Z-Image Turbo' : 'Assistant', status: 'running', steps: [] },
     ]);
     setAsking(true);
-    const progress = startProgressPoll('m', (steps) => {
+    const progress = startProgressPoll(isImgEdit ? 'imgedit' : 'm', (steps) => {
       setFollowUps((prev) => prev.map((m) => (m.id === aid ? { ...m, steps } : m)));
     });
 
     try {
-      const fd = new FormData();
-      fileList.forEach((f) => fd.append('files', f));
-      if (q) fd.append('message', q);
-      if (composer?.textModel) fd.append('text_model', composer.textModel);
-      if (conversation.extractionId) fd.append('extraction_id', String(conversation.extractionId));
-      if (composer?.selectedMcpIds?.length) fd.append('mcp_ids', JSON.stringify(composer.selectedMcpIds));
-      fd.append('web_search', composer?.webSearch ? 'true' : 'false');
-      fd.append('audio_model', composer?.audioModel || 'large-v3-turbo');
-      fd.append('audio_language', composer?.audioLang || 'auto');
+      let data;
+      if (isImgEdit) {
+        const fd = new FormData();
+        fd.append('image', fileList[0]);
+        fd.append('prompt', q);
+        if (composer?.imageLayout) fd.append('layout', composer.imageLayout);
+        if (conversation.extractionId) fd.append('extraction_id', String(conversation.extractionId));
+        fd.append('progress_id', progress.id);
+        const res = await fetch('/api/pictures/edit', { method: 'POST', body: fd });
+        data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || res.statusText);
+      } else {
+        const fd = new FormData();
+        fileList.forEach((f) => fd.append('files', f));
+        if (q) fd.append('message', q);
+        if (composer?.textModel) fd.append('text_model', composer.textModel);
+        if (conversation.extractionId) fd.append('extraction_id', String(conversation.extractionId));
+        if (composer?.selectedMcpIds?.length) fd.append('mcp_ids', JSON.stringify(composer.selectedMcpIds));
+        fd.append('web_search', composer?.webSearch ? 'true' : 'false');
+        fd.append('audio_model', composer?.audioModel || 'large-v3-turbo');
+        fd.append('audio_language', composer?.audioLang || 'auto');
 
-      const data = await submitMessageWithPolling(fd, progress.id, (steps) => {
-        setFollowUps((prev) => prev.map((m) => (m.id === aid ? { ...m, steps } : m)));
-      });
+        data = await submitMessageWithPolling(fd, progress.id, (steps) => {
+          setFollowUps((prev) => prev.map((m) => (m.id === aid ? { ...m, steps } : m)));
+        });
+      }
       const finalSteps = (Array.isArray(data.steps) && data.steps.length ? data.steps : null) || (await progress.stop());
 
       setFollowUps((prev) =>
@@ -404,8 +431,8 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
             ? {
                 ...m,
                 status: 'done',
-                isExtraction: (data.kind || kindGuess) !== 'answer',
-                isAudio: (data.kind || kindGuess) === 'transcript',
+                isExtraction: isImgEdit ? false : (data.kind || kindGuess) !== 'answer',
+                isAudio: isImgEdit ? false : (data.kind || kindGuess) === 'transcript',
                 text: data.text || '',
                 model: data.model || m.model,
                 sources: data.sources || [],
@@ -539,6 +566,10 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
                     steps={active.steps}
                     sources={active.sources}
                   />
+                )}
+
+                {active.status === 'running' && !body && isImageReq(conversation.prompt, conversation.generateImage) && (
+                  <ImageCreation prompt={conversation.prompt} layout={conversation.imageLayout} />
                 )}
 
                 {active.status === 'error' && (
@@ -690,7 +721,7 @@ export default function ChatView({ conversation, composer, onRetry, onNew, notif
                   {(msg.status === 'running' || (msg.status === 'done' && msg.took != null && msg.took !== '')) && (
                     <ThinkingBlock status={msg.status} took={msg.took} {...thinking} />
                   )}
-                  {msg.status === 'running' ? null : msg.status === 'error' ? (
+                  {msg.status === 'running' ? (msg.image ? <ImageCreation prompt={asked?.text} layout={msg.imageLayout} /> : null) : msg.status === 'error' ? (
                     <ErrorNote title={msg.isExtraction ? 'Extraction failed' : 'Could not get an answer'} detail={msg.error} />
                   ) : (
                     <>

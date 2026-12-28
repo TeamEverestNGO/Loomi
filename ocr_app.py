@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.config import CORS_ORIGINS, HOST, PORT, STATIC_DIR, load_models
 import db
-from backend.routers import admin, audio, auth, dots, extractions, keys, mcp, ocr, pipelines, skills, training, v1
+from backend.routers import admin, audio, auth, dots, extractions, keys, mcp, ocr, pictures, pipelines, skills, training, v1
 
 app = FastAPI(title="Chandra OCR 2 Intelligence Platform")
 
@@ -58,6 +58,7 @@ app.include_router(audio.router)
 app.include_router(v1.router)
 app.include_router(ocr.router)
 app.include_router(pipelines.router)
+app.include_router(pictures.router)
 app.include_router(training.router)
 
 if (STATIC_DIR / "assets").is_dir():

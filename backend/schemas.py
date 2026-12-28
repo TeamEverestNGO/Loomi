@@ -26,6 +26,8 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None
     history: Optional[list[dict]] = None
     web_search: bool = False
+    generate_image: bool = False
+    image_layout: Optional[str] = None
     mcp_ids: Optional[list[int]] = None
     extraction_id: Optional[int] = None
     progress_id: Optional[str] = None

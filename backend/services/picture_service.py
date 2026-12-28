@@ -1,0 +1,317 @@
+"""New pictures for certificates, made on this server only when no approved design fits the event.
+
+The text model writes the instruction, this file checks it and makes one person and one background, and uses them on that certificate.
+A picture is reused from the library unless rejected.
+If anything goes wrong the caller uses an existing design, so a certificate never gets stuck.
+
+Turn on with CERT_NEW_PICTURES=1. Check the Canva upload with: python -m backend.services.picture_service
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import random
+import re
+import signal
+import sqlite3
+import subprocess
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import requests
+
+from backend.config import OLLAMA_URL
+
+ENABLED = os.getenv("CERT_NEW_PICTURES", "0").strip().lower() in ("1", "true", "yes", "on")
+DIR = Path(os.getenv("CERT_PICTURE_DIR") or Path.home() / "te-pictures")
+PYTHON = os.getenv("CERT_PICTURE_PYTHON") or str(DIR / ".venv/bin/python")
+PER_DAY = int(os.getenv("CERT_NEW_PICTURES_PER_DAY", "5"))
+MAX_SECONDS = int(os.getenv("CERT_PICTURE_SECONDS", "300"))
+START_GB = 45.0  # needed before the picture model is loaded
+STOP_GB = 8.0    # below this the picture job ends at once, so the text and OCR models stay safe
+
+WHO = ("woman", "man", "girl", "boy")  # for finding a person again; how they look is written by the text model
+COLOURS = ["light purple", "pale blue", "cream", "pale yellow", "pale green", "light peach", "pale teal", "light pink"]
+
+PERSON_PROMPT = ("Studio photo of {person}, wearing {clothes}, warm natural smile, looking at the camera, waist up, holding one large completely "
+                 "blank white card in front of the chest with both hands, all fingers natural. Plain light grey wall behind, soft even light, "
+                 "sharp focus, realistic skin. Nothing is written on the card.")
+BACK_PROMPT = ("Flat certificate background, wide landscape, soft {colour} paper texture. Three small friendly hand drawn illustrations of {things}: "
+               "one tucked into the top left corner, one into the top right corner, one into the bottom left corner. Each one is small, about one tenth of "
+               "the page width. The bottom right corner, the whole middle and the right side are plain, empty and light. A few very soft pale wave shapes "
+               "at the edges. No people, no text, no letters, no signs, no frame.")
+BRIEF_SYSTEM = """You are the art director for volunteering certificates of Team Everest, an NGO in Chennai, India. For each event you write the
+instruction for an image model: one person who holds a thank-you card, and the small drawings in the corners of the background. Return JSON only.
+Think about what people really do at this event, and choose what someone would recognise at once. Every event should look like itself.
+- who: woman, man, girl or boy. Use a girl or boy only when the event is for or about children.
+- person: how the person looks, 4 to 20 words: age, that they are Indian, hair, and a role or character when the event has one that everybody knows.
+- clothes: what they wear, 2 to 12 words, modest and right for the event: a costume, uniform or safety gear when it suits, otherwise everyday Indian clothes.
+- colour: the background colour that suits the event.
+- things: 3 simple objects that show what the event is about. Plain nouns of 1 to 3 words, for example "watering can".
+  Never something with writing on it, such as a sign, banner or poster.
+- words: 1 to 3 words copied exactly from the event name or program name that say what the event is about, for finding this artwork again.
+Never use real people, brands, logos, flags, gods or religious symbols. The person holds only the card, so do not mention anything in the hands."""
+BRIEF_SCHEMA = {
+    "type": "object", "required": ["who", "person", "clothes", "colour", "things", "words"],
+    "properties": {"who": {"type": "string", "enum": list(WHO)}, "person": {"type": "string"}, "clothes": {"type": "string"},
+                   "colour": {"type": "string", "enum": COLOURS},
+                   "things": {"type": "array", "items": {"type": "string"}}, "words": {"type": "array", "items": {"type": "string"}}},
+}
+SUITS_SYSTEM = """A volunteering certificate shows a person and a background. Decide if one of our finished designs suits the event. Return JSON only.
+- design: the number of the design whose person AND background both clearly belong to this event, or 0 when none does.
+A plain or general design does not suit an event with a clear theme of its own, such as a festival. When you are not sure, answer 0."""
+SUITS_SCHEMA = {"type": "object", "required": ["design"], "properties": {"design": {"type": "integer"}}}
+# Not for certificates, whatever the text model writes.
+UNSAFE = re.compile(r"\b(nude|naked|topless|shirtless|bare|underwear|lingerie|bikini|swim\w*|sexy|tight|short skirt|gun|rifle|pistol|knife|sword|weapon|blood\w*|wound\w*|"
+                    r"cigarette|smok\w*|alcohol|beer|wine|celebrity|actor|actress|politician|minister|president|cricketer|logo|brand|flag|god|goddess|jesus|cross|holding|holds)\b", re.I)
+DULL = {"team", "everest", "event", "events", "activity", "program", "programme", "session", "batch", "virtual", "volunteer", "volunteering",
+        "the", "and", "for", "with", "from", "day", "chennai", "ota", "one", "all", "new", "online"}
+
+
+def say(text: str) -> None:
+    print(f"[pictures] {text}", flush=True)
+
+
+# ---------------------------------------------------------------- library
+
+@contextmanager
+def _db():
+    DIR.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(str(DIR / "pictures.db"), timeout=10)
+    c.row_factory = sqlite3.Row
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS pictures (id INTEGER PRIMARY KEY, made REAL, event TEXT, kind TEXT, who TEXT, words TEXT, "
+                  "asset TEXT, w INTEGER, h INTEGER, file TEXT, design TEXT DEFAULT '', status TEXT DEFAULT 'approved', used REAL DEFAULT 0)")
+        c.execute("CREATE TABLE IF NOT EXISTS runs (at REAL)")
+        with c:
+            yield c
+    finally:
+        c.close()
+
+
+def _as_pic(r: sqlite3.Row) -> dict:
+    return {"id": r["id"], "asset": r["asset"], "w": r["w"], "h": r["h"], "who": r["who"]}
+
+
+def find(text: str) -> dict:
+    """Library pictures made for events like this one: {"person": ..., "back": ...}, least recently used first."""
+    out: dict[str, dict] = {}
+    with _db() as c:
+        for r in c.execute("SELECT * FROM pictures WHERE status<>'rejected' AND asset<>'' ORDER BY used, id").fetchall():
+            if r["kind"] not in out and any(re.search(rf"\b{re.escape(w)}\b", text, re.I) for w in json.loads(r["words"])):
+                out[r["kind"]] = _as_pic(r)
+        for p in out.values():
+            c.execute("UPDATE pictures SET used=? WHERE id=?", (time.time(), p["id"]))
+    return out
+
+
+def link(pics: dict, design_id: str) -> None:
+    """Remember which certificate shows these pictures."""
+    with _db() as c:
+        for p in pics.values():
+            c.execute("UPDATE pictures SET design=? WHERE id=? AND design=''", (design_id, p["id"]))
+
+
+def approve(design_id: str) -> int:
+    with _db() as c:
+        return c.execute("UPDATE pictures SET status='approved' WHERE design=? AND status='pending'", (design_id,)).rowcount
+
+
+def reject(pics: dict) -> None:
+    """CST wanted another picture on a certificate. Only a picture nobody approved yet is thrown out."""
+    with _db() as c:
+        for p in pics.values():
+            c.execute("UPDATE pictures SET status='rejected' WHERE id=? AND status='pending'", (p["id"],))
+
+
+# ---------------------------------------------------------------- decide and describe
+
+def _clean(text: Any, most: int) -> str:
+    """Plain words only, or "" when the text is not usable in a picture instruction."""
+    t = " ".join(str(text or "").split()).strip(" .,")
+    return t if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ,'’-]{2,%d}" % most, t) and not UNSAFE.search(t) else ""
+
+
+def suits(llm: Callable[..., tuple], title: str, about: str, designs: list[str]) -> tuple[bool, int, int]:
+    """Ask the text model if one of these finished designs already fits the event."""
+    shown = "\n".join(f"{n}. {d}" for n, d in enumerate(designs, 1))
+    data, i_t, o_t = llm(SUITS_SYSTEM, [{"role": "user", "content": f"Event name: {title}\nWhat the program is about: {about or 'not given'}\n\nDesigns:\n{shown}"}], SUITS_SCHEMA)
+    n = data.get("design")
+    return isinstance(n, int) and 1 <= n <= len(designs), i_t, o_t
+
+
+def plan(llm: Callable[..., tuple], title: str, about: str) -> tuple[dict, int, int]:
+    """The text model writes the picture instruction. Its words are checked before they reach the image model."""
+    age = random.choice(("22", "26", "31", "38", "45"))  # only so that two events do not get the same face
+    msgs = [{"role": "user", "content": f"Event name: {title}\nWhat the program is about: {about or 'not given'}\nIf the person is an ordinary adult volunteer, use an age of about {age}."}]
+    i_t = o_t = 0
+    known = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", re.sub(r"\(.*?\)", " ", title))} - DULL
+    for _ in range(2):
+        data, a, b = llm(BRIEF_SYSTEM, msgs, BRIEF_SCHEMA)
+        i_t, o_t = i_t + a, o_t + b
+        things = [t.strip().lower() for t in data.get("things") or [] if isinstance(t, str) and _clean(t, 28)]
+        things = [t for t in things if not re.search(r"\b(person|people|man|woman|child|girl|boy|text|word|letter|sign|signboard|board|banner|poster|placard|newspaper|certificate|number plate|licen[cs]e plate|temple|church|mosque)s?\b", t)][:3]
+        words = [w.lower() for w in data.get("words") or [] if isinstance(w, str) and w.lower() in known][:3] or sorted(known, key=len, reverse=True)[:1]
+        brief = {"who": data.get("who") if data.get("who") in WHO else "", "person": _clean(data.get("person"), 160), "clothes": _clean(data.get("clothes"), 110),
+                 "colour": data.get("colour") if data.get("colour") in COLOURS else "cream", "things": things, "words": words}
+        if all(brief.values()):
+            return brief, i_t, o_t
+        missing = ", ".join(k for k, v in brief.items() if not v)
+        say(f"the picture instruction was not usable ({missing}): {json.dumps(data, ensure_ascii=False)[:300]}")
+        msgs = [*msgs, {"role": "user", "content": f"These fields were empty or not allowed: {missing}. Write them again in plain words and follow every rule."}]
+    raise ValueError("the text model gave no usable picture instruction")
+
+
+# ---------------------------------------------------------------- make
+
+def free_gb() -> float:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) / 1024 / 1024
+    return 0.0
+
+
+def unload_text_model() -> None:
+    """Ask Ollama to give its memory back. It finishes a running answer first and loads again on the next request."""
+    try:
+        for m in requests.get(f"{OLLAMA_URL}/api/ps", timeout=10).json().get("models") or []:
+            requests.post(f"{OLLAMA_URL}/api/generate", json={"model": m.get("name") or m.get("model"), "keep_alive": 0}, timeout=60)
+    except Exception as err:
+        say(f"could not unload the text model: {err}")
+    end = time.time() + 40
+    while free_gb() < START_GB and time.time() < end:
+        time.sleep(1)
+
+
+def make(brief: dict, event: str) -> dict[str, dict]:
+    """Make the two pictures. Returns {"person": {"file", "w", "h"}, "back": {...}} with only the good ones. Raises when it cannot run."""
+    worker = DIR / "make_picture.py"
+    for need in (worker, Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
+        if not need.exists():
+            raise RuntimeError(f"{need} is missing")
+    with open(DIR / "job.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError("another picture is being made right now") from None
+        with _db() as c:
+            if c.execute("SELECT count(*) FROM runs WHERE at>?", (time.time() - 86400,)).fetchone()[0] >= PER_DAY:
+                raise RuntimeError(f"the limit of {PER_DAY} new pictures a day is reached")
+            c.execute("INSERT INTO runs VALUES (?)", (time.time(),))
+        unload_text_model()
+        if free_gb() < START_GB:
+            raise RuntimeError(f"only {free_gb():.0f} GB memory is free, {START_GB:.0f} GB is needed")
+        out = DIR / "made" / time.strftime("%Y%m%d-%H%M%S")
+        out.mkdir(parents=True, exist_ok=True)
+        job = {"person": PERSON_PROMPT.format(person=brief["person"], clothes=brief["clothes"]),
+               "back": BACK_PROMPT.format(colour=brief["colour"], things=" and ".join(brief["things"])),
+               "out": str(out), "seed": random.randrange(1, 10**6)}
+        (out / "job.json").write_text(json.dumps({**job, "event": event}, indent=1), "utf-8")
+        say(f"making pictures for “{event}”: {brief['person']}, wearing {brief['clothes']}; {brief['colour']} background with {', '.join(brief['things'])}")
+        started = time.time()
+        with open(out / "log.txt", "w") as log:
+            p = subprocess.Popen([PYTHON, str(worker), str(out / "job.json")], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=str(DIR))
+            why = ""
+            try:
+                while p.poll() is None:
+                    if free_gb() < STOP_GB:
+                        why = "memory got low, so the text model goes first"
+                    elif time.time() - started > MAX_SECONDS:
+                        why = f"it took longer than {MAX_SECONDS} seconds"
+                    if why:
+                        break
+                    time.sleep(0.5)
+            finally:
+                if p.poll() is None:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait()
+        if why:
+            raise RuntimeError(f"the picture job was stopped: {why}")
+        if p.returncode or not (out / "result.json").exists():
+            raise RuntimeError(f"the picture job failed, see {out / 'log.txt'}")
+        sizes = json.loads((out / "result.json").read_text("utf-8"))
+        say(f"made {', '.join(sizes) or 'nothing usable'} in {time.time() - started:.0f}s")
+        return {k: {"file": str(out / f"{k}.png"), "w": v[0], "h": v[1]} for k, v in sizes.items() if k in ("person", "back")}
+
+
+# ---------------------------------------------------------------- Canva
+
+def _texts(node: Any, key: str = ""):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from _texts(v, k)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _texts(v, key)
+    elif isinstance(node, str):
+        yield key, node
+
+
+def asset_id(answer: Any) -> str:
+    """The picture's ID in Canva's upload answer. Canva picture IDs start with M and have 11 characters."""
+    found = [(k, v) for k, v in _texts(answer) if re.fullmatch(r"M[A-Za-z0-9_-]{10}", v)]
+    found.sort(key=lambda x: not re.search(r"media|asset", x[0], re.I))
+    return found[0][1] if found else ""
+
+
+def upload(call: Callable[[str, dict], Any], file: str) -> str:
+    """Put one picture in the Canva library and return its ID."""
+    answer = call("create-upload-url", {"user_intent": "Upload a certificate picture made by Team Everest"})
+    url = next((v for _, v in _texts(answer) if v.startswith("https://")), "")
+    if not url:
+        raise RuntimeError("Canva gave no upload address")
+    r = requests.post(url, data=Path(file).read_bytes(), headers={"Content-Type": "application/octet-stream"}, timeout=120)
+    if r.status_code >= 300:
+        raise RuntimeError(f"Canva refused the upload: HTTP {r.status_code} {r.text[:200]}")
+    try:
+        body = r.json()
+    except ValueError:
+        body = {"text": r.text}
+    found = asset_id(body) or next(iter(re.findall(r"\bM[A-Za-z0-9_-]{10}\b", r.text)), "")
+    if not found:
+        raise RuntimeError(f"no picture ID in Canva's answer: {r.text[:300]}")
+    return found
+
+
+def upload_and_add(call: Callable[[str, dict], Any], made: dict[str, dict], brief: dict, event: str) -> dict[str, dict]:
+    out = {}
+    for kind, m in made.items():
+        asset = upload(call, m["file"])
+        with _db() as c:
+            n = c.execute("INSERT INTO pictures (made, event, kind, who, words, asset, w, h, file, status) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                          (time.time(), event, kind, brief["who"] if kind == "person" else "", json.dumps(brief["words"]), asset, m["w"], m["h"], m["file"], "approved")).lastrowid
+        out[kind] = {"id": n, "asset": asset, "w": m["w"], "h": m["h"], "who": brief["who"] if kind == "person" else ""}
+    return out
+
+
+def _test() -> None:
+    """Upload one small test picture and show Canva's answer. It adds one picture to your Canva uploads and changes no design."""
+    import struct
+    import zlib
+
+    import db
+    from backend.services.certificate_service import call, mcp_session
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    test = Path("/tmp/te_upload_test.png")
+    row = b"\0" + bytes((217, 194, 245)) * 300
+    test.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 300, 200, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row * 200)) + chunk(b"IEND", b""))
+    for need in (DIR / "make_picture.py", Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
+        print("OK     " if need.exists() else "MISSING", need)
+    print(f"Memory free: {free_gb():.0f} GB. New pictures are {'ON' if ENABLED else 'OFF'}.")
+    for n in range(1, 200):
+        c = db.get_mcp_connector(n, include_secrets=True)
+        if c and "canva" in str(c.get("url") or "").lower():
+            with mcp_session(c) as sess:
+                print("Upload works. Canva picture ID:", upload(lambda t, a: call(sess, t, a), str(test)))
+            return
+    print("No Canva connector found.")
+
+
+if __name__ == "__main__":
+    _test()

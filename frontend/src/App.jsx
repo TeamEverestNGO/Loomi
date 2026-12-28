@@ -17,6 +17,7 @@ import McpConnectorsModal from './components/mcp/McpConnectorsModal';
 import DotsWorkspace from './components/dots/DotsWorkspace';
 import AdminDatabasePage from './components/admin/AdminDatabaseModal';
 import ZohoExtractionsPage from './components/zoho/ZohoExtractionsPage';
+import PicturesGalleryPage from './components/pictures/PicturesGalleryPage';
 import NotFoundPage from './components/workspace/NotFoundPage';
 import TemporalLoom from './components/brand/TemporalLoom';
 import AsteroidBeltBackground from './components/brand/AsteroidBeltBackground';
@@ -47,6 +48,8 @@ export default function App() {
   const [introDone, setIntroDone] = useState(false);
   const [selected, setSelected] = useState(null); // receipt from this session
   const [draft, setDraft] = useState({ files: [], note: '' }); // files and prompt waiting to be sent
+  const [imageGen, setImageGen] = useState(false);
+  const [imageLayout, setImageLayout] = useState('square');
   const [prompts, setPrompts] = useState({}); // prompt sent with each receipt, by job id
   const [toast, setToast] = useState(null); // { id, msg, type }
   const [drag, setDrag] = useState({ on: false, count: 0 });
@@ -72,12 +75,13 @@ export default function App() {
     : (path === '/fee-requests' ? 'fee-request' : 'home-visit');
   const apiKeysOpen = path === '/api-keys';
   const skillsOpen = path === '/skills';
+  const picturesOpen = path === '/pictures';
   const mcpOpen = path === '/mcp';
   const fairTestOpen = path === '/fair-test';
-  const isKnownRoute = path === '/' || path === '/login' || !!chatMatch || dotsOpen || isDatabaseRoute || homeVisitsOpen || apiKeysOpen || skillsOpen || mcpOpen || fairTestOpen;
+  const isKnownRoute = path === '/' || path === '/login' || !!chatMatch || dotsOpen || isDatabaseRoute || homeVisitsOpen || apiKeysOpen || skillsOpen || picturesOpen || mcpOpen || fairTestOpen;
   const isNotFound = !isKnownRoute;
   const isModalRoute = mcpOpen || fairTestOpen;
-  const isOverlayRoute = isModalRoute || isDatabaseRoute || homeVisitsOpen || apiKeysOpen;
+  const isOverlayRoute = isModalRoute || isDatabaseRoute || homeVisitsOpen || apiKeysOpen || picturesOpen;
   const isAdmin = currentUser?.role === 'admin';
   const adminDbOpen = isDatabaseRoute && isAdmin;
 
@@ -268,11 +272,24 @@ export default function App() {
 
   const sendDraft = useCallback(() => {
     const note = draft.note.trim();
+    if (imageGen && draft.files.length === 1 && draft.files[0].type?.startsWith('image/')) {
+      if (!note) {
+        notify('Describe how you want to edit the attached image', 'error');
+        return;
+      }
+      const imgFile = draft.files[0];
+      setDraft({ files: [], note: '' });
+      goHome();
+      const id = q.addTextChat(note, { textModel: q.textModel, generateImage: true, imageLayout, imageFile: imgFile });
+      if (id) setSelected(id);
+      revealSidebar();
+      return;
+    }
     if (!draft.files.length) {
       if (!note) return;
       setDraft({ files: [], note: '' });
       goHome();
-      const id = q.addTextChat(note, { textModel: q.textModel });
+      const id = q.addTextChat(note, { textModel: q.textModel, generateImage: imageGen, imageLayout: imageGen ? imageLayout : undefined });
       if (id) setSelected(id);
       revealSidebar();
       return;
@@ -311,6 +328,10 @@ export default function App() {
     onRemoveFile: (i) => setDraft((d) => ({ ...d, files: d.files.filter((_, j) => j !== i) })),
     onClearFiles: () => setDraft((d) => ({ ...d, files: [] })),
     onSend: sendDraft,
+    imageGen,
+    onToggleImageGen: () => setImageGen((v) => !v),
+    imageLayout,
+    onImageLayout: setImageLayout,
     compareMode: q.compareMode,
     textModels: q.textModels,
     skilledModels: q.skilledModels,
@@ -566,11 +587,13 @@ export default function App() {
           onOpenMcp={() => (mcpOpen ? closeOverlay() : navigate('/mcp'))}
           onOpenDatabase={() => (adminDbOpen ? closeOverlay() : navigate('/database/extractions'))}
           onOpenHomeVisits={() => (homeVisitsOpen ? closeOverlay() : navigate('/zoho-extractions/home-visit'))}
+          onOpenPictures={() => (picturesOpen ? closeOverlay() : navigate('/pictures'))}
           isDatabaseActive={adminDbOpen}
           isHomeVisitsActive={homeVisitsOpen}
           isApiKeysActive={apiKeysOpen}
           isDotsActive={dotsOpen}
           isSkillsActive={skillsOpen}
+          isPicturesActive={picturesOpen}
           isMcpActive={mcpOpen}
           onOpenFairTest={() => navigate('/fair-test')}
           onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -580,7 +603,7 @@ export default function App() {
         />
       )}
 
-      <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 flex-col ${adminDbOpen || isNotFound || homeVisitsOpen ? '' : 'pt-12 lg:pt-0'}`}>
+      <div className={`relative z-10 flex min-h-0 min-w-0 flex-1 flex-col ${adminDbOpen || isNotFound || homeVisitsOpen || picturesOpen ? '' : 'pt-12 lg:pt-0'}`}>
         {!online && (
           <div role="alert" className="flex flex-none items-center justify-center gap-2 bg-marker px-4 py-1.5 text-xs font-semibold text-canvas">
             <WifiOff size={13} />
@@ -636,6 +659,12 @@ export default function App() {
               onBack={closeOverlay}
               notify={notify}
               user={currentUser}
+            />
+          ) : picturesOpen ? (
+            <PicturesGalleryPage
+              user={currentUser}
+              onBack={closeOverlay}
+              notify={notify}
             />
           ) : skillsOpen ? (
             <SkillsModal

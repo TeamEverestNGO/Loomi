@@ -233,6 +233,10 @@ export function useOcrQueue() {
         prompt,
         textModel: chosenTextModel,
         webSearch: !!useWeb,
+        generateImage: !!opts.generateImage,
+        imageLayout: opts.imageLayout || undefined,
+        imageFile: opts.imageFile || null,
+        url: opts.imageFile ? URL.createObjectURL(opts.imageFile) : null,
         mcpIds: chosenMcpIds,
         reference: initialRef,
         url: mediaUrls[0] || imageUrls[0] || null,
@@ -266,6 +270,10 @@ export function useOcrQueue() {
         prompt: q,
         textModel: chosenModel,
         webSearch: !!useWeb,
+        generateImage: !!opts.generateImage,
+        imageLayout: opts.imageLayout || undefined,
+        imageFile: opts.imageFile || null,
+        url: opts.imageFile ? URL.createObjectURL(opts.imageFile) : null,
         mcpIds: chosenMcpIds,
         file: { name: q.slice(0, 42) + (q.length > 42 ? '…' : ''), size: 0, type: 'text/plain' },
         reference: '',
@@ -344,18 +352,30 @@ export function useOcrQueue() {
       const progress = startProgressPoll('c', (steps) => patchRun(job.id, runId, { steps }));
       patchRun(job.id, runId, { status: 'running', t0, elapsed: 0, steps: [] });
       try {
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            context: '',
-            question: job.prompt,
-            model: job.textModel || undefined,
-            web_search: !!job.webSearch,
-            mcp_ids: job.mcpIds?.length ? job.mcpIds : undefined,
-            progress_id: progress.id,
-          }),
-        });
+        let res;
+        if (job.imageFile) {
+          const fd = new FormData();
+          fd.append('image', job.imageFile);
+          fd.append('prompt', job.prompt);
+          if (job.imageLayout) fd.append('layout', job.imageLayout);
+          fd.append('progress_id', progress.id);
+          res = await fetch('/api/pictures/edit', { method: 'POST', body: fd });
+        } else {
+          res = await fetch('/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              context: '',
+              question: job.prompt,
+              model: job.textModel || undefined,
+              web_search: !!job.webSearch,
+              generate_image: !!job.generateImage,
+              image_layout: job.imageLayout || undefined,
+              mcp_ids: job.mcpIds?.length ? job.mcpIds : undefined,
+              progress_id: progress.id,
+            }),
+          });
+        }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || data.error || res.statusText);
         const finalSteps = (Array.isArray(data.steps) && data.steps.length ? data.steps : null) || (await progress.stop());

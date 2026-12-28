@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, BookOpen, Check, ChevronLeft, ChevronRight, ChevronUp, CircleDot, ClipboardList, Clock, HelpCircle, Loader2, LogOut,
+  AlertTriangle, BookOpen, Check, ChevronLeft, ChevronRight, ChevronUp, CircleDot, ClipboardList, Clock, HelpCircle, Image as ImageIcon, Loader2, LogOut,
   MessageSquare, Moon, MoreHorizontal, PanelLeft, Plug, Plus, RefreshCw, RotateCw, Search, Settings, ShieldCheck,
   SlidersHorizontal, Sparkles, Star, Sun, Trash2, X,
 } from 'lucide-react';
@@ -52,8 +52,8 @@ function Kbd({ children }) {
 export default function Sidebar({
   models, user, jobs = [], activeJobId = null, onSelectJob, onRemove, onRetry, onClearAll, onClearDone,
   selectedExtractionId = null, onSelectExtraction, refreshKey = 0, open = true, onToggle, onHome,
-  onOpenApiKeys, onOpenDatabase, onOpenSkills, onOpenDots, onOpenMcp, onOpenHomeVisits,
-  isDatabaseActive = false, isApiKeysActive = false, isSkillsActive = false, isDotsActive = false, isMcpActive = false, isHomeVisitsActive = false,
+  onOpenApiKeys, onOpenDatabase, onOpenSkills, onOpenDots, onOpenMcp, onOpenHomeVisits, onOpenPictures,
+  isDatabaseActive = false, isApiKeysActive = false, isSkillsActive = false, isDotsActive = false, isMcpActive = false, isHomeVisitsActive = false, isPicturesActive = false,
   onOpenFairTest, onOpenShortcuts, onLogout, dark, onToggleTheme,
 }) {
   const [history, setHistory] = useState(null);
@@ -503,6 +503,7 @@ export default function Sidebar({
               </div>
             </div>
             <NavRow icon={ClipboardList} label="Zoho Extractions" iconTone="text-ok" expanded active={isHomeVisitsActive} onClick={afterMobile(onOpenHomeVisits)} />
+            <NavRow icon={ImageIcon} label="Image Library" iconTone="text-accent" expanded active={isPicturesActive} onClick={afterMobile(onOpenPictures)} />
           </>
         ) : (
           /* Collapsed rail: keep icons only, no nesting */
@@ -511,6 +512,7 @@ export default function Sidebar({
             <NavRow icon={Plug} label="MCP connectors" iconTone="text-accent" expanded={false} active={isMcpActive} onClick={afterMobile(onOpenMcp)} />
             <NavRow icon={CircleDot} label="AI Dots" iconTone="text-accent" expanded={false} active={isDotsActive} onClick={afterMobile(onOpenDots)} />
             <NavRow icon={ClipboardList} label="Zoho Extractions" iconTone="text-ok" expanded={false} active={isHomeVisitsActive} onClick={afterMobile(onOpenHomeVisits)} />
+            <NavRow icon={ImageIcon} label="Image Library" iconTone="text-accent" expanded={false} active={isPicturesActive} onClick={afterMobile(onOpenPictures)} />
           </>
         )}
       </div>
@@ -533,17 +535,23 @@ export default function Sidebar({
                     onToggle={() => toggleGroup('__session')}
                     count={jobRows.length}
                     right={
-                      <div className="flex items-center gap-2 text-[11px] font-medium">
+                      <div className="flex flex-none items-center gap-2 whitespace-nowrap text-[11px] font-medium">
                         {runningCount > 0 && (
-                          <span className="inline-flex items-center gap-1 text-accent" role="status">
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap text-accent" role="status">
                             <Loader2 size={11} className="animate-spin" /> {runningCount} running
                           </span>
                         )}
                         {runningCount === 0 && errorCount > 0 && (
-                          <span className="inline-flex items-center gap-1 text-danger"><AlertTriangle size={11} /> {errorCount} failed</span>
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap text-danger"><AlertTriangle size={11} /> {errorCount} failed</span>
                         )}
-                        {onClearDone && hasDone && <button onClick={onClearDone} className={`rounded text-muted hover:text-ink ${focus}`}>Clear done</button>}
-                        {onClearAll && <button onClick={onClearAll} className={`rounded text-muted hover:text-danger ${focus}`}>Clear all</button>}
+                        {runningCount === 0 && onClearDone && hasDone && (
+                          <button onClick={onClearDone} className={`whitespace-nowrap rounded text-muted hover:text-ink ${focus}`}>Clear done</button>
+                        )}
+                        {onClearAll && (
+                          <button onClick={onClearAll} className={`whitespace-nowrap rounded text-muted hover:text-danger ${focus}`}>
+                            {runningCount > 0 ? 'Clear' : 'Clear all'}
+                          </button>
+                        )}
                       </div>
                     }>
                     This session

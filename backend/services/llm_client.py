@@ -1142,6 +1142,8 @@ def apply_user_prompt(
     text_model: Optional[str] = None,
     history: Optional[list[dict]] = None,
     web_search: bool = False,
+    generate_image: bool = False,
+    image_layout: Optional[str] = None,
     user: Optional[dict] = None,
     mcp_ids: Optional[list[int]] = None,
     progress_id: Optional[str] = None,
@@ -1218,6 +1220,13 @@ def apply_user_prompt(
                 if is_cloud and user and not certs.SPEC_MODEL and (res.in_tok + res.out_tok) > 0:
                     db.increment_user_cloud_usage(user["id"], res.in_tok + res.out_tok)
                 return res.text, res.in_tok, res.out_tok, display_name, res.sources
+
+    if not is_cert and not pending_cert:
+        from backend.services import chat_image_gen
+
+        if generate_image or chat_image_gen.is_image_gen_request(user_prompt):
+            img_reply, img_sources = chat_image_gen.handle_message(user_prompt, progress_id=progress_id, layout=image_layout)
+            return img_reply, 0, 0, "Z-Image Turbo", img_sources
 
     if connectors:
         connector_names = [c.get("name") or "MCP" for c in connectors]

@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { duration, formatDateTime, modelTone, num, timeAgo } from './apiKeyHelpers';
+import { duration, formatDateTime, modelTone, num, parseDate, timeAgo } from './apiKeyHelpers';
 import ZohoBentoDashboard from '../zoho/ZohoBentoDashboard';
 
 function dayKey(ts) {
   if (!ts) return '';
-  const d = new Date(String(ts).includes('T') ? ts : `${ts}Z`);
-  return Number.isNaN(d.getTime()) ? String(ts).slice(0, 10) : d.toISOString().slice(0, 10);
+  const d = parseDate(ts);
+  return !d ? String(ts).slice(0, 10) : d.toISOString().slice(0, 10);
 }
 
 /* Smooth SVG worm / area chart with interactive point hover */

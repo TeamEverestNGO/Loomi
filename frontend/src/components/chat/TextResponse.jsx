@@ -1,7 +1,7 @@
 // Plain chat answer: Claude-style prose, streaming caret, and a compact sources row.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Download } from 'lucide-react';
 import { MarkdownBody } from './MarkdownBody';
 import { CollegeModelCard, parseCollegeModelText } from './CollegeModelCard';
 import { focus } from './chatUtils';
@@ -144,7 +144,7 @@ export function SourceChips({ sources }) {
 
 export function PreviewStrip({ sources }) {
   const previews = useMemo(
-    () => (sources || []).filter((s) => s && typeof s === 'object' && s.preview_url),
+    () => (sources || []).filter((s) => s && typeof s === 'object' && s.preview_url && s.tool !== 'local-image-gen'),
     [sources]
   );
   if (!previews.length) return null;
@@ -159,7 +159,7 @@ export function PreviewStrip({ sources }) {
       />
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/50 px-3 py-1.5 text-[11.5px]">
         <span className="font-medium text-muted">
-          {isDraft ? 'Draft preview (reply “yes” to save to Canva)' : 'Canva design preview'}
+          {latest.preview_label || (isDraft ? 'Draft preview (reply “yes” to save to Canva)' : 'Canva design preview')}
         </span>
         {latest.design_url && (
           <a
@@ -179,6 +179,18 @@ export function PreviewStrip({ sources }) {
 export function TextResponse({ text, status, sources, emptyText = 'The model returned an empty answer.' }) {
   const running = status === 'running' || status === 'queued';
   const collegeParsed = useMemo(() => (running ? null : parseCollegeModelText(text)), [running, text]);
+  const pictureDownloads = useMemo(() => {
+    if (!text) return [];
+    const seen = new Set();
+    const out = [];
+    for (const m of String(text).matchAll(/(\/api\/pictures\/(\d+)\/image)/g)) {
+      if (!seen.has(m[1])) {
+        seen.add(m[1]);
+        out.push({ url: m[1], id: m[2] });
+      }
+    }
+    return out;
+  }, [text]);
   if (running && !text) return <Pending />;
   if (!text) return <p className="text-sm text-muted">{emptyText}</p>;
   return (
@@ -189,6 +201,19 @@ export function TextResponse({ text, status, sources, emptyText = 'The model ret
         <div className="text-[15px] leading-[1.7] text-ink">
           <MarkdownBody text={text} />
           {running && <span className="cx-caret" />}
+        </div>
+      )}
+      {!running && pictureDownloads.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {pictureDownloads.map((d) => (
+            <a
+              key={d.id}
+              href={d.url}
+              download={`loomi-image-${d.id}.png`}
+              className={cx('inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-xs transition hover:bg-sunk', focus)}>
+              <Download size={13} /> Download PNG
+            </a>
+          ))}
         </div>
       )}
       {!running && <PreviewStrip sources={sources} />}

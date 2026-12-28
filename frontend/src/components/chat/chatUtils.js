@@ -14,7 +14,9 @@ export const duration = (v) => {
 };
 export const fullDate = (s) => {
   if (!s) return '';
-  const d = new Date(s.includes('T') || s.includes('Z') ? s : s.replace(' ', 'T') + 'Z');
+  const raw = String(s).trim();
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const d = new Date((raw.includes('T') ? raw : raw.replace(' ', 'T')) + (hasTz ? '' : 'Z'));
   return isNaN(d) ? s : d.toLocaleString();
 };
 export const pickText = (r) => r?.text ?? r?.markdown ?? r?.result ?? r?.output ?? r?.content ?? '';
@@ -127,6 +129,8 @@ export function jobToConversation(job, modelsOrLabelFor, prompt = '') {
     extractionId: job.extractionId || null,
     kind,
     isTextChat: !!job.isTextChat,
+    generateImage: !!job.generateImage,
+    imageLayout: job.imageLayout || undefined,
     isAudio: !!job.isAudio,
     isExtractionView: kind === 'extraction' || kind === 'transcript',
     filename: job.file?.name || 'Receipt',
