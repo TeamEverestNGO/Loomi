@@ -192,7 +192,7 @@ SHOWS = {
     f"{_USE_LATER}:8": "young woman with a thank-you card; light bulb and idea drawings",
     "DAHcqBhXko0:1": "girl with a puzzle-shaped card; purple and yellow puzzle cubes",
     "DAHYhbsJ50o:1": "young woman with a thank-you card; question cards about artificial intelligence",
-    "DAHSvJh780o:1": "girl with a handmade greeting card; plain cream paper with blue shapes, no theme",
+    # not DAHSvJh780o: its background has no theme of its own, so it never suits a themed event completely
     "DAHTk09ZvVQ:1": "girl with a drawing; crayons, sun, apple, star and teddy stickers",
     "DAHcpfShzd4:1": "schoolgirl in uniform with a thank-you card; bright school or office room",
     "DAHalfdi9S0:1": "boy with a thank-you card; green science drawings: planet, atom, light bulb, books",
@@ -2082,37 +2082,48 @@ def place_pictures(sess: Any, design_id: str, pics: dict, pid: Optional[str]) ->
             _cancel_txn(sess, txn)
 
 
-def pictures_allowed(spec: CertSpec) -> bool:
-    return bool(picture_service.ENABLED and spec.cert_type == "volunteer" and not spec.target_design_id
-                and not (spec.theme or spec.variant or spec.who or spec.back_colour))
+def pictures_blocked(spec: CertSpec) -> str:
+    """Why no new picture may be made for this request, "" when it may. The reply always shows it, so nothing is skipped silently."""
+    if spec.cert_type != "volunteer" or spec.target_design_id:
+        return "not used for this kind of certificate"
+    if not picture_service.ENABLED:
+        return "switched OFF (CERT_NEW_PICTURES=1 is not set for the running Loomi)"
+    if spec.variant or spec.who or spec.back_colour:
+        return "not used, because a special design was asked for"
+    return ""
 
 
-def approved_art_suits(cfg: dict, spec: CertSpec, title: str) -> tuple[bool, int, int]:
-    """True when an approved design has a person AND a background for this event. The words of the event find the candidates, the text model judges them."""
+def approved_art_suits(cfg: dict, spec: CertSpec, title: str) -> tuple[str, int, int]:
+    """The approved design that is enough, "" when an approved design has a person AND a background for this event. The words of the event find the candidates, the text model judges them."""
     found = [look_key(i) for i in VOLUNTEER_POOL if any(fit(i, spec)) and look_key(i) in SHOWS]
     if not found:
-        return False, 0, 0
+        return "", 0, 0
     try:
-        return picture_service.suits(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, spec.about, [SHOWS[k] for k in found])
+        n, why, i_t, o_t = picture_service.suits(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, spec.about, [SHOWS[k] for k in found])
+        return (f"not needed, the approved design {found[n - 1]} suits this event ({why})" if n else ""), i_t, o_t
     except Exception as err:
         print(f"[cert] could not ask if an approved design suits: {err}", flush=True)
-        return True, 0, 0  # when in doubt use approved art
+        return "not made, the AI model did not answer", 0, 0  # when in doubt use approved art
 
 
 def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str]) -> tuple[dict, dict, str, int, int]:
     """(pictures already in the library, new ones still to upload, a note for the reply, tokens in, tokens out)."""
-    if not pictures_allowed(spec):
-        return {}, {}, "", 0, 0
+    blocked = pictures_blocked(spec)
+    if blocked:
+        print(f"[cert] new picture: {blocked}", flush=True)
+        return {}, {}, "" if blocked.startswith("not used for this kind") else f"new picture: {blocked}", 0, 0
     title = f"{event_words(spec).strip(' |')} | {spec.program}".strip(" |")
     enough, i_t, o_t = approved_art_suits(cfg, spec, title)
     if enough:
-        return {}, {}, "", i_t, o_t
+        print(f"[cert] new picture: {enough}", flush=True)
+        return {}, {}, f"new picture: {enough}", i_t, o_t
+    about = " ".join(x for x in (spec.about, f"The person who asked wants this look: {spec.theme}." if spec.theme else "") if x)
     try:
         ready = picture_service.find(title)
         if ready:
             return ready, {}, "", i_t, o_t
         _progress(pid, "Making a new picture", spec.work_name, "edit")
-        brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, spec.about)
+        brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, about)
         i_t, o_t = i_t + a, o_t + b
         made = picture_service.make(brief, spec.work_name)
         if not made:

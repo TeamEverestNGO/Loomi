@@ -1,7 +1,7 @@
 """New pictures for certificates, made on this server only when no approved design fits the event.
 
 The text model writes the instruction, this file checks it and makes one person and one background, and uses them on that certificate.
-A picture is reused from the library unless rejected.
+A picture is used again only after CST approved the certificate it was made for. A rejected picture is never used again.
 If anything goes wrong the caller uses an existing design, so a certificate never gets stuck.
 
 Turn on with CERT_NEW_PICTURES=1. Check the Canva upload with: python -m backend.services.picture_service
@@ -60,10 +60,16 @@ BRIEF_SCHEMA = {
                    "colour": {"type": "string", "enum": COLOURS},
                    "things": {"type": "array", "items": {"type": "string"}}, "words": {"type": "array", "items": {"type": "string"}}},
 }
-SUITS_SYSTEM = """A volunteering certificate shows a person and a background. Decide if one of our finished designs suits the event. Return JSON only.
-- design: the number of the design whose person AND background both clearly belong to this event, or 0 when none does.
-A plain or general design does not suit an event with a clear theme of its own, such as a festival. When you are not sure, answer 0."""
-SUITS_SCHEMA = {"type": "object", "required": ["design"], "properties": {"design": {"type": "integer"}}}
+SUITS_SYSTEM = """A volunteering certificate shows a person and a background. We have some finished designs. Decide if one of them suits the event. Return JSON only.
+- theme: what someone expects to see on a certificate for this event, in a few words.
+- design: the number of the finished design that is closest.
+- person_suits: true only when that person clearly belongs to this event.
+- background_suits: true only when that background clearly shows this event's own theme. Plain paper, shapes or colours show no theme: false.
+- reason: why, in at most 12 words.
+Be strict: a festival, a profession or a cause with its own look needs its own artwork."""
+SUITS_SCHEMA = {"type": "object", "required": ["theme", "design", "person_suits", "background_suits", "reason"],
+                "properties": {"theme": {"type": "string"}, "design": {"type": "integer"}, "person_suits": {"type": "boolean"},
+                               "background_suits": {"type": "boolean"}, "reason": {"type": "string"}}}
 # Not for certificates, whatever the text model writes.
 UNSAFE = re.compile(r"\b(nude|naked|topless|shirtless|bare|underwear|lingerie|bikini|swim\w*|sexy|tight|short skirt|gun|rifle|pistol|knife|sword|weapon|blood\w*|wound\w*|"
                     r"cigarette|smok\w*|alcohol|beer|wine|celebrity|actor|actress|politician|minister|president|cricketer|logo|brand|flag|god|goddess|jesus|cross|holding|holds)\b", re.I)
@@ -75,6 +81,9 @@ def say(text: str) -> None:
     print(f"[pictures] {text}", flush=True)
 
 
+say(f"new pictures are {'ON' if ENABLED else 'OFF (set CERT_NEW_PICTURES=1 to use them)'}; folder {DIR}")
+
+
 # ---------------------------------------------------------------- library
 
 @contextmanager
@@ -84,7 +93,7 @@ def _db():
     c.row_factory = sqlite3.Row
     try:
         c.execute("CREATE TABLE IF NOT EXISTS pictures (id INTEGER PRIMARY KEY, made REAL, event TEXT, kind TEXT, who TEXT, words TEXT, "
-                  "asset TEXT, w INTEGER, h INTEGER, file TEXT, design TEXT DEFAULT '', status TEXT DEFAULT 'approved', used REAL DEFAULT 0)")
+                  "asset TEXT, w INTEGER, h INTEGER, file TEXT, design TEXT DEFAULT '', status TEXT DEFAULT 'pending', used REAL DEFAULT 0)")
         c.execute("CREATE TABLE IF NOT EXISTS runs (at REAL)")
         with c:
             yield c
@@ -97,10 +106,10 @@ def _as_pic(r: sqlite3.Row) -> dict:
 
 
 def find(text: str) -> dict:
-    """Library pictures made for events like this one: {"person": ..., "back": ...}, least recently used first."""
+    """Approved pictures made for events like this one: {"person": ..., "back": ...}, least recently used first."""
     out: dict[str, dict] = {}
     with _db() as c:
-        for r in c.execute("SELECT * FROM pictures WHERE status<>'rejected' AND asset<>'' ORDER BY used, id").fetchall():
+        for r in c.execute("SELECT * FROM pictures WHERE status='approved' AND asset<>'' ORDER BY used, id").fetchall():
             if r["kind"] not in out and any(re.search(rf"\b{re.escape(w)}\b", text, re.I) for w in json.loads(r["words"])):
                 out[r["kind"]] = _as_pic(r)
         for p in out.values():
@@ -109,10 +118,10 @@ def find(text: str) -> dict:
 
 
 def link(pics: dict, design_id: str) -> None:
-    """Remember which certificate shows these pictures."""
+    """Remember which certificate shows these pictures. Pictures already approved stay approved."""
     with _db() as c:
         for p in pics.values():
-            c.execute("UPDATE pictures SET design=? WHERE id=? AND design=''", (design_id, p["id"]))
+            c.execute("UPDATE pictures SET design=? WHERE id=? AND status='pending'", (design_id, p["id"]))
 
 
 def approve(design_id: str) -> int:
@@ -135,12 +144,14 @@ def _clean(text: Any, most: int) -> str:
     return t if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ,'’-]{2,%d}" % most, t) and not UNSAFE.search(t) else ""
 
 
-def suits(llm: Callable[..., tuple], title: str, about: str, designs: list[str]) -> tuple[bool, int, int]:
-    """Ask the text model if one of these finished designs already fits the event."""
+def suits(llm: Callable[..., tuple], title: str, about: str, designs: list[str]) -> tuple[int, str, int, int]:
+    """Ask the text model if one of these finished designs already fits the event: (its number or 0, why, tokens in, tokens out)."""
     shown = "\n".join(f"{n}. {d}" for n, d in enumerate(designs, 1))
     data, i_t, o_t = llm(SUITS_SYSTEM, [{"role": "user", "content": f"Event name: {title}\nWhat the program is about: {about or 'not given'}\n\nDesigns:\n{shown}"}], SUITS_SCHEMA)
     n = data.get("design")
-    return isinstance(n, int) and 1 <= n <= len(designs), i_t, o_t
+    good = type(n) is int and 1 <= n <= len(designs) and data.get("person_suits") is True and data.get("background_suits") is True
+    say(f"“{title}”: design {n} suits: person {data.get('person_suits')}, background {data.get('background_suits')} ({str(data.get('reason'))[:120]})")
+    return (n if good else 0), " ".join(str(data.get("reason") or "").split())[:100], i_t, o_t
 
 
 def plan(llm: Callable[..., tuple], title: str, about: str) -> tuple[dict, int, int]:
@@ -281,8 +292,8 @@ def upload_and_add(call: Callable[[str, dict], Any], made: dict[str, dict], brie
     for kind, m in made.items():
         asset = upload(call, m["file"])
         with _db() as c:
-            n = c.execute("INSERT INTO pictures (made, event, kind, who, words, asset, w, h, file, status) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                          (time.time(), event, kind, brief["who"] if kind == "person" else "", json.dumps(brief["words"]), asset, m["w"], m["h"], m["file"], "approved")).lastrowid
+            n = c.execute("INSERT INTO pictures (made, event, kind, who, words, asset, w, h, file) VALUES (?,?,?,?,?,?,?,?,?)",
+                          (time.time(), event, kind, brief["who"] if kind == "person" else "", json.dumps(brief["words"]), asset, m["w"], m["h"], m["file"])).lastrowid
         out[kind] = {"id": n, "asset": asset, "w": m["w"], "h": m["h"], "who": brief["who"] if kind == "person" else ""}
     return out
 
