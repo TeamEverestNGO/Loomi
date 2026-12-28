@@ -319,7 +319,12 @@ def make(brief: dict, event: str, audience: str = "volunteer", only: tuple = (),
         say(f"making pictures for “{event}”: {describe(brief) if not only else ' and '.join(['a new person'] * ('person' in only) + brief['things'] * ('things' in only))}")
         started = time.time()
         if WORKER_URL:
-            return _ask_worker({**job, "event": event}, out)
+            try:
+                return _ask_worker({**job, "event": event}, out)
+            except RuntimeError:
+                with _db() as c:  # nothing was made, so it does not count for today
+                    c.execute("DELETE FROM runs WHERE rowid=(SELECT max(rowid) FROM runs)")
+                raise
         with open(out / "log.txt", "w") as log:
             p = subprocess.Popen([PYTHON, str(worker), str(out / "job.json")], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=str(DIR))
             why = ""
