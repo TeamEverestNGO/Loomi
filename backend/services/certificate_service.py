@@ -1486,7 +1486,36 @@ def merge(base: CertSpec, upd: dict) -> CertSpec:
 
 # ======================================================================= Canva steps
 
+# ---- live steps: what TE-Certificate shows while a long job runs
+LIVE_STEPS = ["read", "theme", "picture", "canva", "check", "save"]
+LIVE_WORDS = [(re.compile(r"^(Copying|Adding|Making a new design|Changing the background|Writing|Reading certificate)"), "canva"),
+              (re.compile(r"^(Checking|Rendering)"), "check"), (re.compile(r"^(Moving|Exporting)"), "save")]
+_long = threading.local()
+
+
+def _live(step: str = "", **more: Any) -> None:
+    """Remember the real step of this long job. Steps only go forward. It is only for showing, so it never stops a certificate."""
+    jid = getattr(_long, "jid", "")
+    if not jid:
+        return
+    now = getattr(_long, "live", {})
+    new = {**now, **more}
+    if step and LIVE_STEPS.index(step) > LIVE_STEPS.index(now.get("step", "read")):
+        new["step"] = step
+        new.pop("note", None)
+    if new == now:
+        return
+    _long.live = {**new, "seq": now.get("seq", 0) + 1}
+    try:
+        _long_sql("UPDATE long_jobs SET live=? WHERE id=?", (json.dumps(_long.live), jid))
+    except Exception as err:
+        print(f"[cert] live step not saved: {err}", flush=True)
+
+
 def _progress(pid: Optional[str], primary: str, secondary: str = "", kind: str = "run") -> None:
+    for words, step in LIVE_WORDS:
+        if words.search(primary):
+            _live(step)
     emit_progress(pid, {"primary": primary, "secondary": secondary[:60], "kind": kind})
 
 
@@ -1600,6 +1629,7 @@ def _draft_preview(sess: Any, design_id: str, txn: str, page: int) -> str:
             continue
         url = _preview_url(data)
         if url:
+            _live(preview=url)
             return url
         why = str(data)[:200]
     print(f"[cert] no preview for {design_id} page {page}, going on without it: {why}", flush=True)
@@ -2122,6 +2152,7 @@ def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str], avoid: str =
         print(f"[cert] new picture: {blocked}", flush=True)
         return {}, {}, "" if blocked.startswith("not used for this kind") else f"new picture: {blocked}", 0, 0
     title = f"{event_words(spec).strip(' |')} | {spec.program}".strip(" |")
+    _live("theme")
     enough, i_t, o_t = approved_art_suits(cfg, spec, title, avoid)
     if enough:
         print(f"[cert] new picture: {enough}", flush=True)
@@ -2135,6 +2166,8 @@ def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str], avoid: str =
         _progress(pid, "Making a new picture", spec.work_name, "edit")
         brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, about, spec.cert_type)
         i_t, o_t = i_t + a, o_t + b
+        _live("picture", theme={"person": brief["person"], "clothes": brief["clothes"], "worn": brief["worn"], "things": brief["things"],
+                                "colours": [picture_service.COLOURS[c] for c in brief["colours"]]})
         until = time.time() + (PICTURE_WAIT_SECONDS if getattr(_long, "on", False) else 0)
         while True:
             try:
@@ -2143,7 +2176,9 @@ def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str], avoid: str =
             except RuntimeError as err:  # one certificate at a time makes pictures: wait for our turn
                 if "being made right now" not in str(err) or time.time() >= until:
                     raise
+                _live(note="Another certificate is making its pictures. This one is next.")
                 time.sleep(5)
+                _live(note="")
         made = {k: v for k, v in new.items() if k in kinds and k not in ready}
         if not made:
             raise RuntimeError("no picture was good enough")
@@ -3135,12 +3170,14 @@ WAIT_SECONDS = float(os.getenv("CERT_WAIT_SECONDS", "75"))  # must stay well bel
 PICTURE_WAIT_SECONDS = 480.0  # how long one certificate waits while another one makes its pictures
 JOB_BEAT = 5.0
 JOB_LOST = 60.0
-_long = threading.local()
+LONG_SEEN_RE = re.compile(r"^[ \t]*Long Job Seen\s*:\s*(\d{1,6})[ \t]*$\n?", re.I | re.M)  # "I already know this step": answer when there is a newer one
 
 
 def _long_db() -> sqlite3.Connection:
     c = STORE._conn()
-    c.execute("CREATE TABLE IF NOT EXISTS long_jobs (id TEXT PRIMARY KEY, job_key TEXT, started REAL, beat REAL, result TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS long_jobs (id TEXT PRIMARY KEY, job_key TEXT, started REAL, beat REAL, result TEXT, live TEXT)")
+    if "live" not in {r[1] for r in c.execute("PRAGMA table_info(long_jobs)")}:
+        c.execute("ALTER TABLE long_jobs ADD COLUMN live TEXT")
     return c
 
 
@@ -3158,11 +3195,11 @@ def _start_long_job(jid: str, job_key: str, work: Any) -> None:
     """Start the work once. The same id sent twice never makes a second certificate."""
     now = time.time()
     _long_sql("DELETE FROM long_jobs WHERE started<?", (now - 7 * 86400,))
-    if not _long_sql("INSERT OR IGNORE INTO long_jobs VALUES (?,?,?,?,NULL)", (jid, job_key, now, now))[1]:
+    if not _long_sql("INSERT OR IGNORE INTO long_jobs (id, job_key, started, beat, live) VALUES (?,?,?,?,?)", (jid, job_key, now, now, json.dumps({"step": "read", "seq": 1})))[1]:
         return
 
     def go() -> None:
-        _long.on = True
+        _long.on, _long.jid, _long.live = True, jid, {"step": "read", "seq": 1}
         try:
             res = work() or CertResult("I could not read this as a certificate request.", status="error")
         except Exception as err:
@@ -3181,13 +3218,13 @@ def _start_long_job(jid: str, job_key: str, work: Any) -> None:
     threading.Thread(target=watch, args=(worker,), daemon=True).start()
 
 
-def _wait_long_job(jid: str, job_key: str) -> CertResult:
+def _wait_long_job(jid: str, job_key: str, seen: Optional[int] = None) -> CertResult:
     until = time.time() + WAIT_SECONDS
     while True:
-        row, _ = _long_sql("SELECT job_key, started, beat, result FROM long_jobs WHERE id=?", (jid,))
+        row, _ = _long_sql("SELECT job_key, started, beat, result, live FROM long_jobs WHERE id=?", (jid,))
         if not row:
             return CertResult(f"Certificate job {jid}: unknown", status="error")
-        first_key, started, beat, result = row
+        first_key, started, beat, result, live = row
         if result:
             res = CertResult(**json.loads(result))
             if first_key != job_key and STORE.get(first_key):  # asked from another chat: later changes must work there too
@@ -3196,8 +3233,9 @@ def _wait_long_job(jid: str, job_key: str) -> CertResult:
             return res
         if time.time() - beat > JOB_LOST:
             return CertResult(f"Loomi was restarted while this certificate was being made. Please try again.\n\nCertificate job {jid}: finished", status="error")
-        if time.time() >= until:
-            return CertResult(f"Certificate job {jid}: still working ({time.time() - started:.0f}s)", status="working")
+        news = seen is not None and int(json.loads(live or "{}").get("seq", 0)) > seen
+        if news or time.time() >= until:
+            return CertResult(f"Certificate job {jid}: still working ({time.time() - started:.0f}s)" + (f"\n\nLive: {live}" if live and seen is not None else ""), status="working")
         time.sleep(min(1.0, WAIT_SECONDS / 4))
 
 
@@ -3219,10 +3257,11 @@ def handle_message(
     asked = LONG_JOB_RE.search(message)
     if not asked:
         return _handle(message, history, cfg, connector, job_key, progress_id)
-    jid, rest = asked.group(1), LONG_JOB_RE.sub("", message)
+    seen = LONG_SEEN_RE.search(message)
+    jid, rest = asked.group(1), LONG_SEEN_RE.sub("", LONG_JOB_RE.sub("", message))
     if re.search(r"^\s*(?:Event Name|CST Feedback)\s*:", rest, re.I | re.M):  # the request itself; without it, only a question if the job is ready
         _start_long_job(jid, job_key, lambda: _handle(rest, history, cfg, connector, job_key, progress_id))
-    return _wait_long_job(jid, job_key)
+    return _wait_long_job(jid, job_key, int(seen.group(1)) if seen else None)
 
 
 def _handle(
@@ -3307,7 +3346,7 @@ def _handle(
                 out = build_preview(sess, spec, spec.names[0] if spec.names else " ", progress_id)
                 if spec.pictures and to_upload:
                     b = to_upload["brief"]
-                    out["look"] += f"; picture instruction written for this event: {b['person']}, wearing {b['clothes']}; {b['colour']} background with {', '.join(b['things'])}"
+                    out["look"] += f"; picture instruction written for this event: {picture_service.describe(b)}"
                 if picture_note:
                     out["look"] += f"; {picture_note}"
                 if spec.pictures:

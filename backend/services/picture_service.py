@@ -39,30 +39,33 @@ STOP_GB = 8.0    # below this the picture job ends at once, so the text and OCR 
 
 CARD = {"volunteer": ["Thank", "You"], "student": ["You", "did it!"]}  # the words on the person's card
 WHO = ("woman", "man", "girl", "boy")  # for finding a person again; how they look is written by the text model
-COLOURS = ["light purple", "pale blue", "cream", "pale yellow", "pale green", "light peach", "pale teal", "light pink"]
+COLOURS = {"red": "#D64545", "green": "#2F8F5B", "blue": "#3F78C9", "sky blue": "#6DB7E8", "yellow": "#F2C230", "orange": "#F08A3C",
+           "purple": "#8A5CC7", "pink": "#E77BA0", "teal": "#2F9C95", "brown": "#A9744F", "gold": "#D9A62E"}
 
-PERSON_PROMPT = ("Studio photo of {person}, wearing {clothes}, warm natural smile, looking at the camera, waist up, holding one large completely "
-                 "blank white card in front of the chest with both hands, all fingers natural. Plain light grey wall behind, soft even light, "
-                 "sharp focus, realistic skin. Nothing is written on the card.")
-BACK_PROMPT = ("Flat certificate background, wide landscape, soft {colour} paper texture. Three small friendly hand drawn illustrations of {things}: "
-               "one tucked into the top left corner, one into the top right corner, one into the bottom left corner. Each one is small, about one tenth of "
-               "the page width. The bottom right corner, the whole middle and the right side are plain, empty and light. A few very soft pale wave shapes "
-               "at the edges. No people, no text, no letters, no signs, no frame.")
-BRIEF_SYSTEM = """You are the art director for volunteering certificates of Team Everest, an NGO in Chennai, India. For each event you write the
-instruction for an image model: one person who holds a thank-you card, and the small drawings in the corners of the background. Return JSON only.
-Think about what people really do at this event, and choose what someone would recognise at once. Every event should look like itself.
-- who: woman, man, girl or boy. Use a girl or boy only when the event is for or about children.
+PERSON_PROMPT = ("Studio photo of {person}, wearing {clothes}{worn}, warm natural smile, looking at the camera, waist up, holding one large completely "
+                 "blank white card in front of the chest with both hands, all fingers natural. The whole head and anything worn on it is inside the picture, "
+                 "with empty wall above. Plain light grey wall behind, soft even light, sharp focus, realistic skin. Nothing is written on the card.")
+THING_PROMPT = ("Cheerful hand painted illustration of one {thing}, bright clear colours, neat clean shape, thin darker outline, a single object in the middle, the whole "
+                "object is visible with space around it. Plain empty light grey background, no shadow, no people, no text, no letters, no frame.")
+BRIEF_SYSTEM = """You are the art director for certificates of Team Everest, an NGO in Chennai, India. For each event you write the instruction for an
+image model: one person who holds a card, and three objects that decorate the page. Return JSON only.
+Someone who sees the certificate without reading it must know at once which event it is for. So first think what everybody connects with this event:
+its colours, what people wear for it, and its objects. Then use exactly that. Never choose something general when the event has its own look.
+- who: woman, man, girl or boy. Use a girl or boy only when the event is for or about children, or when the person is a young student.
 - person: how the person looks, 4 to 20 words: age, that they are Indian, hair, and a role or character when the event has one that everybody knows.
-- clothes: what they wear, 2 to 12 words, modest and right for the event: a costume, uniform or safety gear when it suits, otherwise everyday Indian clothes.
-- colour: the background colour that suits the event.
-- things: 3 simple objects that show what the event is about. Plain nouns of 1 to 3 words, for example "watering can".
+- clothes: what they wear, 2 to 12 words, modest: the costume, uniform or safety gear of this event, in the event's colours. Plain everyday
+  clothes only when the event has no clothes of its own.
+- worn: the one thing worn on the head or around the neck that people connect with this event, 1 to 6 words, for example a festive hat, hard hat,
+  chef hat, straw hat, garland, scarf or medal. Write "none" only when nothing suits.
+- colours: the 2 different colours that people connect with this event, the strongest first.
+- things: the 3 objects that people connect most with this event. Plain nouns of 1 to 3 words, for example "watering can". Three different objects.
   Never something with writing on it, such as a sign, banner or poster.
 - words: 1 to 3 words copied exactly from the event name or program name that say what the event is about, for finding this artwork again.
 Never use real people, brands, logos, flags, gods or religious symbols. The person holds only the card, so do not mention anything in the hands."""
 BRIEF_SCHEMA = {
-    "type": "object", "required": ["who", "person", "clothes", "colour", "things", "words"],
-    "properties": {"who": {"type": "string", "enum": list(WHO)}, "person": {"type": "string"}, "clothes": {"type": "string"},
-                   "colour": {"type": "string", "enum": COLOURS},
+    "type": "object", "required": ["who", "person", "clothes", "worn", "colours", "things", "words"],
+    "properties": {"who": {"type": "string", "enum": list(WHO)}, "person": {"type": "string"}, "clothes": {"type": "string"}, "worn": {"type": "string"},
+                   "colours": {"type": "array", "items": {"type": "string", "enum": list(COLOURS)}},
                    "things": {"type": "array", "items": {"type": "string"}}, "words": {"type": "array", "items": {"type": "string"}}},
 }
 SUITS_SYSTEM = """A volunteering certificate shows a person and a background. We have some finished designs. Decide if one of them suits the event. Return JSON only.
@@ -170,7 +173,7 @@ def plan(llm: Callable[..., tuple], title: str, about: str, audience: str = "vol
     if audience == "student":
         msgs[0]["content"] = (f"Event name: {title}\nWhat the program is about: {about or 'not given'}\nThis certificate is for a STUDENT who completed the program. "
                               f"The person is an Indian school or college student of about {random.choice((13, 15, 17, 19, 21))}, proud and happy, never a volunteer or teacher. "
-                              "Show the theme of the event with the clothes and the background.")
+                              "Show the theme of the event clearly: with what the student wears, the colours and the objects.")
     i_t = o_t = 0
     known = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", re.sub(r"\(.*?\)", " ", title))} - DULL
     for _ in range(2):
@@ -180,10 +183,15 @@ def plan(llm: Callable[..., tuple], title: str, about: str, audience: str = "vol
         things = [t for t in things if not re.search(r"\b(person|people|man|woman|child|girl|boy|text|word|letter|sign|signboard|board|banner|poster|placard|newspaper|certificate|number plate|licen[cs]e plate|temple|church|mosque)s?\b", t)][:3]
         words = [w.lower() for w in data.get("words") or [] if isinstance(w, str) and w.lower() in known][:3] or sorted(known, key=len, reverse=True)[:1]
         brief = {"who": data.get("who") if data.get("who") in WHO else "", "person": _clean(data.get("person"), 160), "clothes": _clean(data.get("clothes"), 110),
-                 "colour": data.get("colour") if data.get("colour") in COLOURS else "cream", "things": things, "words": words}
-        if all(brief.values()):
+                 "colours": list(dict.fromkeys(c for c in data.get("colours") or [] if c in COLOURS))[:2], "things": things, "words": words}
+        if len(brief["colours"]) < 2:
+            brief["colours"] = []
+        worn = str(data.get("worn") or "").strip(" .")
+        nothing = not worn or worn.lower().startswith(("none", "nothing", "no "))
+        if all(brief.values()) and (nothing or _clean(worn, 60)):
+            brief["worn"] = "" if nothing else _clean(worn, 60)
             return brief, i_t, o_t
-        missing = ", ".join(k for k, v in brief.items() if not v)
+        missing = ", ".join([k for k, v in brief.items() if not v] or ["worn"])
         say(f"the picture instruction was not usable ({missing}): {json.dumps(data, ensure_ascii=False)[:300]}")
         msgs = [*msgs, {"role": "user", "content": f"These fields were empty or not allowed: {missing}. Write them again in plain words and follow every rule."}]
     raise ValueError("the text model gave no usable picture instruction")
@@ -219,7 +227,7 @@ def _right_card(asked: list, got: Any) -> None:
 def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
     """Let the worker on the host make the pictures and save them here."""
     try:
-        r = requests.post(f"{WORKER_URL}/make", json={k: job[k] for k in ("person", "back", "seed", "event", "card")},
+        r = requests.post(f"{WORKER_URL}/make", json={k: job[k] for k in ("person", "things", "colours", "seed", "event", "card")},
                           headers={"X-Picture-Token": WORKER_TOKEN}, timeout=(5, MAX_SECONDS + 120))
     except Exception as err:
         raise RuntimeError(f"the picture worker at {WORKER_URL} does not answer ({type(err).__name__})") from None
@@ -237,6 +245,11 @@ def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
             done[kind] = {"file": str(out / f"{kind}.png"), "w": int(p["w"]), "h": int(p["h"])}
     say(f"the worker made {', '.join(done) or 'nothing usable'}")
     return done
+
+
+def describe(brief: dict) -> str:
+    return (f"{brief['person']}, wearing {brief['clothes']}{' and ' + brief['worn'] if brief['worn'] else ''}; "
+            f"{' and '.join(brief['colours'])} background with {', '.join(brief['things'])}")
 
 
 def make(brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict]:
@@ -261,11 +274,11 @@ def make(brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict
                 raise RuntimeError(f"only {free_gb():.0f} GB memory is free, {START_GB:.0f} GB is needed")
         out = DIR / "made" / time.strftime("%Y%m%d-%H%M%S")
         out.mkdir(parents=True, exist_ok=True)
-        job = {"person": PERSON_PROMPT.format(person=brief["person"], clothes=brief["clothes"]),
-               "back": BACK_PROMPT.format(colour=brief["colour"], things=" and ".join(brief["things"])),
+        job = {"person": PERSON_PROMPT.format(person=brief["person"], clothes=brief["clothes"], worn=f" and {brief['worn']}" if brief["worn"] else ""),
+               "things": [THING_PROMPT.format(thing=t) for t in brief["things"]], "colours": [COLOURS[c] for c in brief["colours"]],
                "out": str(out), "seed": random.randrange(1, 10**6), "card": CARD[audience]}
         (out / "job.json").write_text(json.dumps({**job, "event": event}, indent=1), "utf-8")
-        say(f"making pictures for “{event}”: {brief['person']}, wearing {brief['clothes']}; {brief['colour']} background with {', '.join(brief['things'])}")
+        say(f"making pictures for “{event}”: {describe(brief)}")
         started = time.time()
         if WORKER_URL:
             return _ask_worker({**job, "event": event}, out)
@@ -291,6 +304,8 @@ def make(brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict
             raise RuntimeError(f"the picture job failed, see {out / 'log.txt'}")
         sizes = json.loads((out / "result.json").read_text("utf-8"))
         _right_card(job["card"], sizes.pop("card", None))
+        if sizes.pop("style", None) != 2:
+            raise RuntimeError("make_picture.py is an old version, please replace it")
         say(f"made {', '.join(sizes) or 'nothing usable'} in {time.time() - started:.0f}s")
         return {k: {"file": str(out / f"{k}.png"), "w": v[0], "h": v[1]} for k, v in sizes.items() if k in ("person", "back")}
 
