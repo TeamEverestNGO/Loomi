@@ -758,9 +758,11 @@ def call(sess: Any, tool: str, args: dict) -> Any:
     except TypeError:
         raw = sess.call(tool, args)
     low = (raw or "")[:600].lower()
-    if (raw or "").startswith("[MCP Tool Error]") or '"error"' in low[:80] or "permission_denied" in low:
-        raise CanvaError(f"{tool}: {raw[:400]}")
     data = parse_json(raw)
+    # An "error" deeper inside an answer is about one part only, such as a preview that is not ready: the caller decides what that means.
+    unreadable = not isinstance(data, dict) or not data
+    if (raw or "").startswith("[MCP Tool Error]") or (unreadable and '"error"' in low[:80]) or "permission_denied" in low:
+        raise CanvaError(f"{tool}: {raw[:400]}")
     if isinstance(data, dict) and isinstance(data.get("error"), (str, dict)) and not data.get("design"):
         raise CanvaError(f"{tool}: {raw[:400]}")
     return data if data != {} else raw
@@ -1583,6 +1585,27 @@ def _preview_url(data: Any) -> str:
     return urls[0] if urls else ""
 
 
+PREVIEW_WAITS = (0, 2, 4, 6)  # seconds; Canva sometimes needs a moment to draw a new design
+
+
+def _draft_preview(sess: Any, design_id: str, txn: str, page: int) -> str:
+    """The preview picture of the draft, or "" when Canva has none yet. A missing preview never stops a certificate."""
+    why = ""
+    for wait in PREVIEW_WAITS:
+        time.sleep(wait)
+        try:
+            data = _read_txn(sess, design_id, txn, ["thumbnails"], page_index=page)
+        except CanvaError as err:
+            why = str(err)[:200]
+            continue
+        url = _preview_url(data)
+        if url:
+            return url
+        why = str(data)[:200]
+    print(f"[cert] no preview for {design_id} page {page}, going on without it: {why}", flush=True)
+    return ""
+
+
 def _edit(sess: Any, txn: str, ops: list[dict], pid: Optional[str], page_index: int = 1) -> Any:
     _progress(pid, "Writing certificate text", f"{len(ops)} edit(s)", "edit")
     return call(sess, "edit-design", {
@@ -2190,7 +2213,7 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
             els = read()
     problems = [p for p in check_draft(els, roles, spec, shown, w, h) if p not in accepted]
     _progress(pid, "Rendering preview", name, "read")
-    preview = _preview_url(_read_txn(sess, design_id, txn, ["thumbnails"], page_index=page))
+    preview = _draft_preview(sess, design_id, txn, page)
     seen, note = look_at_preview(preview, shown)
     return {"preview_url": preview, "problems": problems + seen, "qa_notes": notes + ([note] if note else [])}
 
