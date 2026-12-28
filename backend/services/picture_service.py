@@ -37,6 +37,7 @@ MAX_SECONDS = int(os.getenv("CERT_PICTURE_SECONDS", "300"))
 START_GB = 45.0  # needed before the picture model is loaded
 STOP_GB = 8.0    # below this the picture job ends at once, so the text and OCR models stay safe
 
+CARD = {"volunteer": ["Thank", "You"], "student": ["You", "did it!"]}  # the words on the person's card
 WHO = ("woman", "man", "girl", "boy")  # for finding a person again; how they look is written by the text model
 COLOURS = ["light purple", "pale blue", "cream", "pale yellow", "pale green", "light peach", "pale teal", "light pink"]
 
@@ -99,6 +100,8 @@ def _db():
         c.execute("CREATE TABLE IF NOT EXISTS pictures (id INTEGER PRIMARY KEY, made REAL, event TEXT, kind TEXT, who TEXT, words TEXT, "
                   "asset TEXT, w INTEGER, h INTEGER, file TEXT, design TEXT DEFAULT '', status TEXT DEFAULT 'pending', used REAL DEFAULT 0)")
         c.execute("CREATE TABLE IF NOT EXISTS runs (at REAL)")
+        if "card" not in {r["name"] for r in c.execute("PRAGMA table_info(pictures)")}:
+            c.execute("ALTER TABLE pictures ADD COLUMN card TEXT DEFAULT 'Thank You'")  # all pictures made before this say Thank You
         with c:
             yield c
     finally:
@@ -109,11 +112,13 @@ def _as_pic(r: sqlite3.Row) -> dict:
     return {"id": r["id"], "asset": r["asset"], "w": r["w"], "h": r["h"], "who": r["who"]}
 
 
-def find(text: str) -> dict:
+def find(text: str, audience: str = "volunteer") -> dict:
     """Approved pictures made for events like this one: {"person": ..., "back": ...}, least recently used first."""
     out: dict[str, dict] = {}
     with _db() as c:
         for r in c.execute("SELECT * FROM pictures WHERE status='approved' AND asset<>'' ORDER BY used, id").fetchall():
+            if r["kind"] == "person" and r["card"] != " ".join(CARD[audience]):
+                continue  # a student never gets a "Thank You" card
             if r["kind"] not in out and any(re.search(rf"\b{re.escape(w)}\b", text, re.I) for w in json.loads(r["words"])):
                 out[r["kind"]] = _as_pic(r)
         for p in out.values():
@@ -158,10 +163,14 @@ def suits(llm: Callable[..., tuple], title: str, about: str, designs: list[str])
     return (n if good else 0), " ".join(str(data.get("reason") or "").split())[:100], i_t, o_t
 
 
-def plan(llm: Callable[..., tuple], title: str, about: str) -> tuple[dict, int, int]:
+def plan(llm: Callable[..., tuple], title: str, about: str, audience: str = "volunteer") -> tuple[dict, int, int]:
     """The text model writes the picture instruction. Its words are checked before they reach the image model."""
     age = random.choice(("22", "26", "31", "38", "45"))  # only so that two events do not get the same face
     msgs = [{"role": "user", "content": f"Event name: {title}\nWhat the program is about: {about or 'not given'}\nIf the person is an ordinary adult volunteer, use an age of about {age}."}]
+    if audience == "student":
+        msgs[0]["content"] = (f"Event name: {title}\nWhat the program is about: {about or 'not given'}\nThis certificate is for a STUDENT who completed the program. "
+                              f"The person is an Indian school or college student of about {random.choice((13, 15, 17, 19, 21))}, proud and happy, never a volunteer or teacher. "
+                              "Show the theme of the event with the clothes and the background.")
     i_t = o_t = 0
     known = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", re.sub(r"\(.*?\)", " ", title))} - DULL
     for _ in range(2):
@@ -201,10 +210,16 @@ def unload_text_model() -> None:
         time.sleep(1)
 
 
+def _right_card(asked: list, got: Any) -> None:
+    """An old make_picture.py or picture_worker.py always writes "Thank You". That is fine for volunteers, but never for students."""
+    if asked != CARD["volunteer"] and got != asked:
+        raise RuntimeError("make_picture.py or picture_worker.py on the host is an old version, please replace both")
+
+
 def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
     """Let the worker on the host make the pictures and save them here."""
     try:
-        r = requests.post(f"{WORKER_URL}/make", json={k: job[k] for k in ("person", "back", "seed", "event")},
+        r = requests.post(f"{WORKER_URL}/make", json={k: job[k] for k in ("person", "back", "seed", "event", "card")},
                           headers={"X-Picture-Token": WORKER_TOKEN}, timeout=(5, MAX_SECONDS + 120))
     except Exception as err:
         raise RuntimeError(f"the picture worker at {WORKER_URL} does not answer ({type(err).__name__})") from None
@@ -214,6 +229,7 @@ def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
         body = {}
     if r.status_code != 200:
         raise RuntimeError(f"picture worker: {body.get('error') or 'HTTP ' + str(r.status_code)}")
+    _right_card(job["card"], body.get("card"))
     done = {}
     for kind, p in (body.get("pictures") or {}).items():
         if kind in ("person", "back"):
@@ -223,7 +239,7 @@ def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
     return done
 
 
-def make(brief: dict, event: str) -> dict[str, dict]:
+def make(brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict]:
     """Make the two pictures. Returns {"person": {"file", "w", "h"}, "back": {...}} with only the good ones. Raises when it cannot run."""
     worker = DIR / "make_picture.py"
     for need in () if WORKER_URL else (worker, Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
@@ -247,7 +263,7 @@ def make(brief: dict, event: str) -> dict[str, dict]:
         out.mkdir(parents=True, exist_ok=True)
         job = {"person": PERSON_PROMPT.format(person=brief["person"], clothes=brief["clothes"]),
                "back": BACK_PROMPT.format(colour=brief["colour"], things=" and ".join(brief["things"])),
-               "out": str(out), "seed": random.randrange(1, 10**6)}
+               "out": str(out), "seed": random.randrange(1, 10**6), "card": CARD[audience]}
         (out / "job.json").write_text(json.dumps({**job, "event": event}, indent=1), "utf-8")
         say(f"making pictures for “{event}”: {brief['person']}, wearing {brief['clothes']}; {brief['colour']} background with {', '.join(brief['things'])}")
         started = time.time()
@@ -274,6 +290,7 @@ def make(brief: dict, event: str) -> dict[str, dict]:
         if p.returncode or not (out / "result.json").exists():
             raise RuntimeError(f"the picture job failed, see {out / 'log.txt'}")
         sizes = json.loads((out / "result.json").read_text("utf-8"))
+        _right_card(job["card"], sizes.pop("card", None))
         say(f"made {', '.join(sizes) or 'nothing usable'} in {time.time() - started:.0f}s")
         return {k: {"file": str(out / f"{k}.png"), "w": v[0], "h": v[1]} for k, v in sizes.items() if k in ("person", "back")}
 
@@ -317,13 +334,13 @@ def upload(call: Callable[[str, dict], Any], file: str) -> str:
     return found
 
 
-def upload_and_add(call: Callable[[str, dict], Any], made: dict[str, dict], brief: dict, event: str) -> dict[str, dict]:
+def upload_and_add(call: Callable[[str, dict], Any], made: dict[str, dict], brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict]:
     out = {}
     for kind, m in made.items():
         asset = upload(call, m["file"])
         with _db() as c:
-            n = c.execute("INSERT INTO pictures (made, event, kind, who, words, asset, w, h, file) VALUES (?,?,?,?,?,?,?,?,?)",
-                          (time.time(), event, kind, brief["who"] if kind == "person" else "", json.dumps(brief["words"]), asset, m["w"], m["h"], m["file"])).lastrowid
+            n = c.execute("INSERT INTO pictures (made, event, kind, who, words, asset, w, h, file, card) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                          (time.time(), event, kind, brief["who"] if kind == "person" else "", json.dumps(brief["words"]), asset, m["w"], m["h"], m["file"], " ".join(CARD[audience]))).lastrowid
         out[kind] = {"id": n, "asset": asset, "w": m["w"], "h": m["h"], "who": brief["who"] if kind == "person" else ""}
     return out
 

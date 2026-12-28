@@ -1724,6 +1724,13 @@ def page_parts(node: dict, w: float, h: float) -> dict:
             place = {id(e): n for n, e in enumerate(node["elements"])}
             parts["people"], parts["decor"] = [top], sorted([*parts["decor"], *under], key=lambda e: place[id(e)])
     sig = [_box(x) for e in parts["text"] for x in _inside(e) if SIGNATURE_TEXT.search(_strings_under({"textRegions": x.get("textRegions")}))]
+    bodies = [_box(e) for e in parts["text"] if e.get("type") == "text" and re.search(r"everest", _strings_under({"textRegions": e.get("textRegions")}), re.I) and not SIGNATURE_TEXT.search(_strings_under({"textRegions": e.get("textRegions")}))]
+    for el in list(parts["decor"]):  # the line under the recipient's name belongs to the text
+        b = _box(el)
+        if not any(_picture(x).get("mediaId") for x in _inside(el)) and b[3] - b[1] <= 20 and 0.2 * w < b[2] - b[0] < 0.6 * w and any(
+                t[0] - 20 < (b[0] + b[2]) / 2 < t[2] + 20 and t[1] - 160 < b[1] < t[1] for t in bodies):
+            parts["decor"].remove(el)
+            parts["text"].append(el)
     for el in list(parts["decor"]):  # signature line, signature or logo that is not in a group
         b = _box(el)
         cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
@@ -2019,8 +2026,9 @@ def colour_background(sess: Any, design_id: str, name: str, pid: Optional[str]) 
             _cancel_txn(sess, txn)
 
 
-PICTURE_BASE = (_USE_LATER, 3)  # layout for our own pictures: person on the left, all text on the right
-SIGN_TEXT = re.compile(r"\s*thank\s*you\s*!*\s*", re.I)
+# layouts for our own pictures: person on the left as a separate picture, all text on the right
+PICTURE_BASE = {"volunteer": (_USE_LATER, 3), "student": ("DAHZYW7MfuE", 1)}
+SIGN_TEXT = re.compile(r"\s*(?:thank\s*you|you\s*did\s*it|keep\s*(?:shining|it\s*up))\s*!*\s*", re.I)
 
 
 def place_pictures(sess: Any, design_id: str, pics: dict, pid: Optional[str]) -> None:
@@ -2084,7 +2092,7 @@ def place_pictures(sess: Any, design_id: str, pics: dict, pid: Optional[str]) ->
 
 def pictures_blocked(spec: CertSpec) -> str:
     """Why no new picture may be made for this request, "" when it may. The reply always shows it, so nothing is skipped silently."""
-    if spec.cert_type != "volunteer" or spec.target_design_id:
+    if spec.cert_type not in PICTURE_BASE or spec.target_design_id:
         return "not used for this kind of certificate"
     if not picture_service.ENABLED:
         return "switched OFF (CERT_NEW_PICTURES=1 is not set for the running Loomi)"
@@ -2093,9 +2101,9 @@ def pictures_blocked(spec: CertSpec) -> str:
     return ""
 
 
-def approved_art_suits(cfg: dict, spec: CertSpec, title: str) -> tuple[str, int, int]:
+def approved_art_suits(cfg: dict, spec: CertSpec, title: str, avoid: str = "") -> tuple[str, int, int]:
     """The approved design that is enough, "" when an approved design has a person AND a background for this event. The words of the event find the candidates, the text model judges them."""
-    found = [look_key(i) for i in VOLUNTEER_POOL if any(fit(i, spec)) and look_key(i) in SHOWS]
+    found = [look_key(i) for i in (STUDENT_POOL if spec.cert_type == "student" else VOLUNTEER_POOL) if any(fit(i, spec)) and look_key(i) in SHOWS and look_key(i) != avoid]
     if not found:
         return "", 0, 0
     try:
@@ -2106,32 +2114,34 @@ def approved_art_suits(cfg: dict, spec: CertSpec, title: str) -> tuple[str, int,
         return "not made, the AI model did not answer", 0, 0  # when in doubt use approved art
 
 
-def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str]) -> tuple[dict, dict, str, int, int]:
-    """(pictures already in the library, new ones still to upload, a note for the reply, tokens in, tokens out)."""
+def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str], avoid: str = "", skip: tuple = (), kinds: tuple = ("person", "back")) -> tuple[dict, dict, str, int, int]:
+    """(pictures already in the library, new ones still to upload, a note for the reply, tokens in, tokens out).
+    After a CST rejection: avoid = the rejected design, skip = the rejected pictures, kinds = what must change."""
     blocked = pictures_blocked(spec)
     if blocked:
         print(f"[cert] new picture: {blocked}", flush=True)
         return {}, {}, "" if blocked.startswith("not used for this kind") else f"new picture: {blocked}", 0, 0
     title = f"{event_words(spec).strip(' |')} | {spec.program}".strip(" |")
-    enough, i_t, o_t = approved_art_suits(cfg, spec, title)
+    enough, i_t, o_t = approved_art_suits(cfg, spec, title, avoid)
     if enough:
         print(f"[cert] new picture: {enough}", flush=True)
         return {}, {}, f"new picture: {enough}", i_t, o_t
     about = " ".join(x for x in (spec.about, f"The person who asked wants this look: {spec.theme}." if spec.theme else "") if x)
+    ready: dict = {}
     try:
-        ready = picture_service.find(title)
-        if ready:
+        ready = {k: v for k, v in picture_service.find(title, spec.cert_type).items() if k in kinds and v["asset"] not in skip}
+        if len(ready) == len(kinds):
             return ready, {}, "", i_t, o_t
         _progress(pid, "Making a new picture", spec.work_name, "edit")
-        brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, about)
+        brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, about, spec.cert_type)
         i_t, o_t = i_t + a, o_t + b
-        made = picture_service.make(brief, spec.work_name)
+        made = {k: v for k, v in picture_service.make(brief, spec.work_name, spec.cert_type).items() if k in kinds and k not in ready}
         if not made:
             raise RuntimeError("no picture was good enough")
-        return {}, {"made": made, "brief": brief}, "", i_t, o_t
+        return ready, {"made": made, "brief": brief}, "", i_t, o_t
     except Exception as err:
         print(f"[cert] no new picture: {err}", flush=True)
-        return {}, {}, f"a new picture was wanted but not made ({str(err)[:140]}), so an approved design is used", i_t, o_t
+        return ready, {}, f"a new picture was wanted but not made ({str(err)[:140]}), so an approved design is used", i_t, o_t
 
 
 def make_new_design(sess: Any, design_id: str, edit_url: str, spec: CertSpec, pid: Optional[str], avoid: str = "") -> tuple[str, str, list[str]]:
@@ -2183,6 +2193,48 @@ def _uses_type_template(spec: CertSpec) -> bool:
     return spec.cert_type == "student" or (TARGET_TEMPLATES == "auto" and spec.reads_name_box)
 
 
+def _tidy_student_text(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec: CertSpec, body: El, els: list[El], page: int, pid: Optional[str]) -> list[El]:
+    """The program name made the sentence one line longer: start the name on its own line and keep the sentence off the signature."""
+    def read() -> tuple[list[El], Any]:
+        data = _read_txn(sess, design_id, txn, ["design_content"], page_index=page)
+        return collect_elements(data)[0], data
+
+    def edit(ops: list[dict]) -> None:
+        _edit(sess, txn, ops, pid, page_index=page)
+
+    try:
+        first = f"completing ‘{spec.work_name}’"
+        if first in body.text and len(first) <= 60:
+            quoted = next((r for r in body.runs if f" ‘{spec.work_name}" in r), "")
+            head = next((r for r in body.runs if r.rstrip().endswith("completing")), "")
+            if quoted and head and quoted != head and not head.endswith(" "):
+                swap = [(f" ‘{spec.work_name}", f"‘{spec.work_name}"), ("completing", "completing\n")]
+                edit([{"type": "find_and_replace_text", "locator_id": body.locator_id, "find_text": f, "replace_text": r} for f, r in swap])
+                els, _ = read()
+                new = next(e for e in els if e.locator_id == body.locator_id)
+                if new.height > body.height + 2 or _norm(new.text) != _norm(target_body(spec)):  # no gain: put it back
+                    edit([{"type": "find_and_replace_text", "locator_id": body.locator_id, "find_text": f, "replace_text": r}
+                          for f, r in (("completing\n", "completing"), (f"‘{spec.work_name}", f" ‘{spec.work_name}"))])
+                body = new
+        els, data = read()
+        body = next(e for e in els if e.locator_id == body.locator_id)
+        node = page_node(data, page)
+        flat = [x for e in node["elements"] for x in _inside(e)]
+        signs = [_box(x)[1] for x in flat if _picture(x).get("mediaId") == "MACxIgGjlUg"]
+        if signs and body.top + body.height > min(signs) + 4:
+            name = next((e for e in els if roles.get("name") and e.locator_id == roles["name"].locator_id), None)
+            lines = [_box(x)[3] for x in flat if _box(x)[3] - _box(x)[1] <= 20 and not _picture(x).get("mediaId") and x.get("type") != "text" and body.top - 160 < _box(x)[1] < body.top]
+            floor = max([name.top + name.height if name else 0.0, *lines]) + 8
+            top = max(floor, min(signs) - 2 - body.height)
+            if top < body.top:
+                edit([{"type": "position_element", "locator_id": body.locator_id, "left": round(body.left, 1), "top": round(top, 1)}])
+            if top + body.height > min(signs) + 12 and body.font_size:
+                edit([{"type": "format_text", "locator_id": body.locator_id, "formatting": {"font_size": int(body.font_size * 0.9)}}])
+        return read()[0]
+    except StopIteration:
+        return read()[0]
+
+
 def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec: CertSpec, entry: dict,
                  name: str, page: int, pid: Optional[str]) -> dict:
     """Check the edited page, fix a body that grew too tall, render the preview and list anything still wrong."""
@@ -2214,6 +2266,8 @@ def finish_draft(sess: Any, design_id: str, txn: str, roles: dict[str, El], spec
                            "formatting": {"font_size": int(max(20.0, body.font_size * 0.9))}}], pid, page_index=page)
         els = read()
         body = next((e for e in els if e.locator_id == body.locator_id), None)
+    if spec.cert_type == "student" and body and roles["body"].height and body.height > roles["body"].height + 0.8 * body.font_size:
+        els = _tidy_student_text(sess, design_id, txn, roles, spec, body, els, page, pid)
     now = {e.locator_id: e for e in els}
     who, above, under = (now.get(roles[r].locator_id) if roles.get(r) else None for r in ("name", "greeting", "body"))
     if shown.strip() and who and above and under and above.top + above.height < under.top:  # a long name or sentence: keep equal air above and below the name
@@ -2257,7 +2311,7 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
             fast.update(template_key=tpl_key, page=1)
             return fast
         if spec.pictures.get("person"):  # our own person stands in a layout with room for the text
-            sources = [PICTURE_BASE]
+            sources = [PICTURE_BASE[spec.cert_type]]
         (design_id, edit_url), used = _first_that_opens(sources, lambda src, p: _open_copy(sess, src, p, pid))
         _remember_look(spec, used)
         if spec.pictures:
@@ -2894,26 +2948,41 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
     name = spec.names[0] if spec.names else " "
     notes: list[str] = []
     txn = ""
+    about_back = bool(plan["back"] or SCENE_ONLY_RE.search(wishes(feedback)))
+    only_scene = bool(old.look_id and (MIX_DESIGNS or plan["back"]) and not spec.target_design_id and about_back
+                      and not plan["who"] and (plan["back"] or not PERSON_RE.search(wishes(feedback))))
+    ready: dict = {}
+    to_upload: dict = {}
+    if plan["new_design"] and not plan["who"] and not plan["back"]:  # CST did not like the art: make pictures for this event, before Canva is opened
+        want = CertSpec.from_dict({**asdict(spec), "theme": plan["theme"], "variant": 0, "who": old.who, "back_colour": "" if about_back else old.back_colour})
+        ready, to_upload, note, a, b = prepare_pictures(cfg, want, progress_id, avoid=old.look_id, skip=tuple(v["asset"] for v in old.pictures.values()),
+                                                        kinds=("back",) if only_scene else ("person", "back"))
+        i_t, o_t = i_t + a, o_t + b
+        notes += [note] if note else []
     try:
         with mcp_session(connector) as sess:
             try:
                 _, entry = pick_template(spec)
+                if to_upload:
+                    try:
+                        ready.update(picture_service.upload_and_add(lambda t, a: call(sess, t, a), to_upload["made"], to_upload["brief"], spec.work_name, spec.cert_type))
+                    except Exception as err:
+                        print(f"[cert] picture upload failed: {err}", flush=True)
+                        notes.append(f"the new picture could not be uploaded to Canva ({str(err)[:140]}), so an approved design is used")
                 if plan["new_design"]:
                     spec.theme, spec.variant, spec.avoid_look, spec.look_id = plan["theme"], 0, old.look_id or "-", ""
-                    about_back = bool(plan["back"] or SCENE_ONLY_RE.search(wishes(feedback)))
-                    only_scene = bool(old.look_id and (MIX_DESIGNS or plan["back"]) and not spec.target_design_id and about_back
-                                      and not plan["who"] and (plan["back"] or not PERSON_RE.search(wishes(feedback))))
                     if old.pictures:  # CST did not want what is replaced here, so it never comes back
                         keep = "person" if only_scene else "back" if plan["who"] and not about_back else ""
                         spec.pictures = {k: v for k, v in old.pictures.items() if k == keep}
                         picture_service.reject({k: v for k, v in old.pictures.items() if k != keep})
+                    spec.pictures = {**spec.pictures, **ready}
                     spec.who = plan["who"] or old.who
                     spec.back_colour = plan["back"] or ("" if about_back else old.back_colour or (old.scene_id[7:] if old.scene_id.startswith("colour:") else ""))
                     spec.keep_scene = "" if about_back else old.scene_id  # only the person changes: the background stays
                     if only_scene:  # "change the background": the person stays
                         spec.avoid_look, spec.keep_look = "", old.look_id
                     out = build_preview(sess, spec, name, progress_id, avoid_scene="" if spec.keep_scene else old.scene_id)
-                    if only_scene and not spec.scene_id:
+                    if only_scene and not spec.scene_id and not spec.pictures.get("back"):
                         raise CanvaError("no other background could be placed behind this person")
                     txn = out["transaction_id"]
                     if not txn:
@@ -2930,7 +2999,8 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                         if not green:
                             cannot.append(f"a stronger {plan['back']} background: Canva refused the plain colour (see the Loomi log)")
                     if not (plan["who"] or plan["back"]):
-                        changed.append("a new background" if only_scene else "a different design")
+                        ours = [k for k in ("person", "back") if k in spec.pictures and k in ready]
+                        changed.append(("a new background" if only_scene else "a different design") + (" made for this event" if ours else ""))
                     w, h = out["size"]
                     roles = _saved_roles(collect_elements(_read_txn(sess, out["design_id"], txn, ["design_content"], page_index=out["page"]))[0],
                                          out.get("name_locator") or "")
@@ -3130,7 +3200,7 @@ def handle_message(
                     _cancel_txn(sess, job["transaction_id"])  # a new request replaces the old draft
                 if to_upload:
                     try:
-                        spec.pictures = picture_service.upload_and_add(lambda t, a: call(sess, t, a), to_upload["made"], to_upload["brief"], spec.work_name)
+                        spec.pictures = {**spec.pictures, **picture_service.upload_and_add(lambda t, a: call(sess, t, a), to_upload["made"], to_upload["brief"], spec.work_name, spec.cert_type)}
                     except Exception as err:
                         print(f"[cert] picture upload failed: {err}", flush=True)
                         picture_note = f"the new picture could not be uploaded to Canva ({str(err)[:140]}), so an approved design is used"
