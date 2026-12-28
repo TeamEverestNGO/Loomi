@@ -2468,6 +2468,9 @@ def _move_to_folder(sess: Any, design_id: str, folder_id: str, pid: Optional[str
 PNG_EXPORT_SIZE = (3600, 2448)  # 3x the 1200x816 page, so printed text and the logo stay sharp
 
 
+EXPORT_WAITS = (0, 3, 8)
+
+
 def export_size(size: Any) -> dict:
     """3x the design's own size, so a 1056x816 design is not stretched."""
     return {"width": round(size[0] * 3), "height": round(size[1] * 3)} if size else {}
@@ -2494,7 +2497,9 @@ def _export(
         {"type": fmt, **extra_pages, **extra_dim},
         {"type": fmt, **extra_pages},
     ]
-    for f in attempts:
+    for wait, f in [(w, f) for w in EXPORT_WAITS for f in (attempts if w == EXPORT_WAITS[-1] else attempts[:2])]:
+        if f is attempts[0] and wait:
+            time.sleep(wait)  # right after saving Canva is sometimes not ready yet
         try:
             data = call(sess, "export-design", {**base, "format": f})
             urls = [u for u in find_urls(data) if "canva.com/design" not in u and "/d/" not in u]
@@ -3242,6 +3247,22 @@ def _wait_long_job(jid: str, job_key: str, seen: Optional[int] = None) -> CertRe
 PICTURE_OK_RE = re.compile(r"^\s*CST Approved Canva Design ID\s*:\s*(D[A-Za-z0-9_-]{8,})", re.I | re.M)
 
 
+EXPORT_RE = re.compile(r"^\s*Export Canva Design ID\s*:\s*(D[A-Za-z0-9_-]{10})(?:\s*,\s*page\s+(\d{1,3}))?\s*$", re.I | re.M)
+
+
+def export_saved(connector: dict, design_id: str, page: int) -> CertResult:
+    """TE-Certificate asks again for the full-size picture of a certificate that is already saved. Nothing in Canva changes."""
+    try:
+        with mcp_session(connector) as sess:
+            data = call(sess, "read-design", {"design_id": design_id, "filter": {"fields": ["page_metadata"], "page_indices": [page]}, "user_intent": "Read the page size"})
+            many = _count_design_pages(sess, design_id) != 1
+            urls = _export(sess, design_id, "png", None, pages=[page] if many else None, **export_size(page_size(data, page)))
+    except Exception as err:
+        print(f"[cert] full-size picture of {design_id} failed: {err}", flush=True)
+        return CertResult(f"Export failed: {str(err)[:200]}", status="error")
+    return CertResult(f"Export done: [download 1]({urls[0]})", status="done") if urls else CertResult("Export failed: Canva gave no picture. See the Loomi log.", status="error")
+
+
 def handle_message(
     message: str,
     history: Optional[list[dict]],
@@ -3254,6 +3275,9 @@ def handle_message(
 
     Returns None when the message is not a certificate action, so the caller can use normal chat.
     """
+    again = EXPORT_RE.search(message)
+    if again:
+        return export_saved(connector, again.group(1), int(again.group(2) or 1))
     asked = LONG_JOB_RE.search(message)
     if not asked:
         return _handle(message, history, cfg, connector, job_key, progress_id)
