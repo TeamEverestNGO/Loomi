@@ -295,6 +295,8 @@ class CertResult:
     preview_url: str = ""
     design_url: str = ""
     name_box: dict = field(default_factory=dict)  # where an overlay must draw the recipient name (px on the page)
+    changed: list = field(default_factory=list)  # a change request: what was changed, and what was not
+    cannot: list = field(default_factory=list)
 
 
 @dataclass
@@ -420,7 +422,7 @@ def look_reason(spec: CertSpec) -> str:
     if spec.pictures:
         shown = " and ".join({"person": "person", "back": "background"}[k] for k in ("person", "back") if k in spec.pictures)
         rest = f", {spec.scene_id[7:]} background" if spec.scene_id.startswith("colour:") else ""
-        return f"made for this event with our own {shown} picture{'s' if len(spec.pictures) > 1 else ''}{rest}"
+        return f"made for this event with our own {shown} picture{'s' if ' and ' in shown else ''}{rest}"
     item = next((i for i in VOLUNTEER_POOL + STUDENT_POOL if look_key(i) == spec.look_id), None)
     if not item:
         return ""
@@ -2082,6 +2084,12 @@ def place_pictures(sess: Any, design_id: str, pics: dict, pid: Optional[str]) ->
             zoom = max(w / p["w"], h / p["h"])
             bw, bh = p["w"] * zoom, p["h"] * zoom
             spots.append((p["asset"], (w - bw) / 2, (h - bh) / 2, bw, bh))
+        for kind, places in picture_service.PLACES.items():  # each object is its own picture, so a reviewer can change just one
+            p = pics.get(kind) if pics.get("back") else None
+            for cx, cy, rw, rh in places if p else []:
+                zoom = min(rw / p["w"], rh / p["h"])
+                ow, oh = p["w"] * zoom, p["h"] * zoom
+                spots.append((p["asset"], cx * w / 1200 - ow / 2, cy * h / 816 - oh / 2, ow, oh))
         if pics.get("person"):
             drop.append(old)
             for el in list(keep):  # "Thank You" on the old person's card
@@ -2090,7 +2098,8 @@ def place_pictures(sess: Any, design_id: str, pics: dict, pid: Optional[str]) ->
                     keep.remove(el)
                     drop.append(el)
             p = pics["person"]
-            left, right = max(0.0, x0), min(w, x1)
+            beside = [_box(e)[0] for e in parts["text"] if _box(e)[0] > 0.3 * w and _box(e)[3] > 0.3 * h]
+            left, right = max(0.0, x0), min(w, x1, *[b - 2 for b in beside if b - 2 > x0 + 0.25 * w])  # never touch the text
             zoom = min((right - left) / p["w"], (h - max(150.0, y0)) / p["h"])
             pw, ph = p["w"] * zoom, p["h"] * zoom
             spots.append((p["asset"], (left + right - pw) / 2, h - ph, pw, ph))
@@ -2160,26 +2169,16 @@ def prepare_pictures(cfg: dict, spec: CertSpec, pid: Optional[str], avoid: str =
     about = " ".join(x for x in (spec.about, f"The person who asked wants this look: {spec.theme}." if spec.theme else "") if x)
     ready: dict = {}
     try:
-        ready = {k: v for k, v in picture_service.find(title, spec.cert_type).items() if k in kinds and v["asset"] not in skip}
-        if len(ready) == len(kinds):
+        ready = {k: v for k, v in picture_service.find(title, spec.cert_type).items() if picture_service.base(k) in kinds and v["asset"] not in skip}
+        if all(k in ready for k in kinds):
             return ready, {}, "", i_t, o_t
         _progress(pid, "Making a new picture", spec.work_name, "edit")
         brief, a, b = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, about, spec.cert_type)
         i_t, o_t = i_t + a, o_t + b
         _live("picture", theme={"person": brief["person"], "clothes": brief["clothes"], "worn": brief["worn"], "things": brief["things"],
                                 "colours": [picture_service.COLOURS[c] for c in brief["colours"]]})
-        until = time.time() + (PICTURE_WAIT_SECONDS if getattr(_long, "on", False) else 0)
-        while True:
-            try:
-                new = picture_service.make(brief, spec.work_name, spec.cert_type)
-                break
-            except RuntimeError as err:  # one certificate at a time makes pictures: wait for our turn
-                if "being made right now" not in str(err) or time.time() >= until:
-                    raise
-                _live(note="Another certificate is making its pictures. This one is next.")
-                time.sleep(5)
-                _live(note="")
-        made = {k: v for k, v in new.items() if k in kinds and k not in ready}
+        new = _my_turn(lambda: picture_service.make(brief, spec.work_name, spec.cert_type))
+        made = {k: v for k, v in new.items() if picture_service.base(k) in kinds and k not in ready and not (picture_service.base(k) == "back" and "back" in ready)}
         if not made:
             raise RuntimeError("no picture was good enough")
         return ready, {"made": made, "brief": brief}, "", i_t, o_t
@@ -2384,7 +2383,8 @@ def build_preview(sess: Any, spec: CertSpec, name: str, pid: Optional[str], reus
     notes += apply_edits(sess, txn, text_ops, plan_theme_ops(spec, roles), pid, page_index=target_page)
     done = finish_draft(sess, design_id, txn, roles, spec, entry, name, target_page, pid)
     edit_url = _edit_url(read_data) or edit_url
-    return {"design_id": design_id, "transaction_id": txn, "preview_url": done["preview_url"], "design_url": edit_url,
+    items = items_line(page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=target_page), target_page), *size, spec.pictures, roles["name"].locator_id if roles.get("name") else "")
+    return {"design_id": design_id, "transaction_id": txn, "items": items, "preview_url": done["preview_url"], "design_url": edit_url,
             "template_key": tpl_key, "page": target_page, "target_design_id": spec.target_design_id,
             "name_box": name_box(roles, size), "size": list(size), "look": "; ".join([look_reason(spec) + footer, *mix_notes, *([spec.about_note] if spec.about_note else [])]), "name_locator": roles["name"].locator_id, "name_font": roles["name"].font_size, "problems": done["problems"],
             "notes": notes + done["qa_notes"], "autofill": False}
@@ -2919,7 +2919,464 @@ def _with_blank(roles: dict[str, El]) -> dict[str, El]:
     return {**roles, "name": El(**{**asdict(n), "text": "Name"})}
 
 
+# ---- pins: CST clicks on one item of the certificate and writes what to change there. Only that item changes.
+_PIN_HEAD = r"\d{1,2}\.\s*\[[^\]\n]{1,80}? at \d{1,3}%"
+PIN_RE = re.compile(r"(?:^|(?<=\s))\d{1,2}\.\s*\[([^\]\n]{1,80}?) at (\d{1,3})%\s*,\s*(\d{1,3})%[^\]\n]*\]([^\n]*?)(?=\s+" + _PIN_HEAD + r"|\n|\Z)", re.I)
+TEXT_NAMES = {"title": "Title", "greeting": "Greeting", "name": "Recipient name", "body": "Event sentence", "closing": "Closing line", "website": "Website", "vision": "Vision line"}
+FIXED = {"signature": "Signature", "logo": "Everest logo"}
+REMOVE_RE = re.compile(r"^\W*(?:please\s+|pls\s+|just\s+)*(?:remove|delete|hide|take\s+(?:it|this|that)\s+(?:away|out|off)|not\s+needed|no\s+need)\b(?!.*\b(?:and|with|then|instead|replace|add|put)\b)", re.I)
+ITEM_SYSTEM = """A reviewer clicked on single items of a finished certificate and wrote what to change. Return JSON only, one entry for each number.
+- action: "replace" = the item must become something else or look different; "remove" = take it away; "adjust" = only its size or place;
+  "unclear" = you cannot tell what they want.
+- object: for "replace", what must be there now, as a plain noun of 1 to 4 words with its colour or look when they say one, for example "small red kite".
+  When they only want the same item in another look, use the item's own name with that look. Otherwise empty.
+- size_percent: 125 = bigger, 150 = much bigger, 80 = smaller, 0 = no change.
+- move_right / move_down: pixels on a 1200 x 816 page, negative = left / up, a small move is 30, 0 = no change.
+Never add anything they did not ask for."""
+ITEM_SCHEMA = {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {
+    "type": "object", "required": ["n", "action", "object", "size_percent", "move_right", "move_down"],
+    "properties": {"n": {"type": "integer"}, "action": {"type": "string", "enum": ["replace", "remove", "adjust", "unclear"]}, "object": {"type": "string"},
+                   "size_percent": {"type": "integer"}, "move_right": {"type": "integer"}, "move_down": {"type": "integer"}}}}}}
+
+
+def split_pins(feedback: str) -> tuple[list[dict], str]:
+    """The pins, and what the reviewer wrote besides them."""
+    pins = [{"n": i, "label": m[1].strip(), "x": int(m[2]), "y": int(m[3]), "note": re.sub(r"^\s*please review/adjust this area\s*$", "", m[4], flags=re.I).strip()}
+            for i, m in enumerate(PIN_RE.finditer(feedback), 1)]
+    rest = re.sub(r"^\s*Pinned changes:\s*", "", PIN_RE.sub("", feedback), flags=re.I).strip() if pins else feedback
+    return pins, rest
+
+
+def _region(x: float, y: float) -> str:
+    v, h = "top" if y < 33 else "bottom" if y > 67 else "middle", "left" if x < 33 else "right" if x > 67 else "center"
+    return "center" if (v, h) == ("middle", "center") else f"{v} {h}"
+
+
+def page_items(node: dict, w: float, h: float, pictures: dict, name_loc: str = "") -> list[dict]:
+    """Every item a reviewer can point at: {kind, label, key, asset, ids, box, boxes}. The background is not in the list."""
+    flat = [x for e in node["elements"] for x in _inside(e)]
+    parts = page_parts(node, w, h)
+    ours = {p.get("asset"): k for k, p in pictures.items() if k.startswith("thing")}
+    roles = {e.locator_id: r for r, e in _saved_roles(collect_elements({"design_content": {"pages": [node]}})[0], name_loc).items()}
+    out: list[dict] = []
+
+    def add(kind: str, label: str, els: list[dict], key: str = "") -> None:
+        boxes = [_box(e) for e in els]
+        out.append({"kind": kind, "label": label, "key": key, "asset": _picture(els[0]).get("mediaId") or "", "ids": [e["locator_id"] for e in els], "boxes": boxes,
+                    "box": (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))})
+
+    seen: set[str] = set()
+    area = lambda e: (_box(e)[2] - _box(e)[0]) * (_box(e)[3] - _box(e)[1])
+    for e in sorted((x for x in flat if _picture(x).get("mediaId") in ours), key=area, reverse=True):
+        asset = _picture(e)["mediaId"]
+        name = (pictures[ours[asset]].get("label") or "decoration").capitalize()
+        add("thing", f"{name} (small)" if asset in seen else name, [e], ours[asset])
+        seen.add(asset)
+        parts["decor"] = [d for d in parts["decor"] if d is not e]
+    for e in parts["people"]:
+        add("person", "Person", [e], "person" if _picture(e).get("mediaId") == (pictures.get("person") or {}).get("asset") else "")
+    sign: list[dict] = []
+    for e in (x for t in parts["text"] for x in _inside(t)):
+        words, asset = "".join(_strings_under({"textRegions": e.get("textRegions")})), _picture(e).get("mediaId")
+        role = roles.get(e["locator_id"], "")
+        if asset in ours or e.get("type") == "group":
+            continue
+        if asset == "MADZPE2HLnE":
+            add("logo", FIXED["logo"], [e])
+        elif role in TEXT_NAMES:
+            add(role, TEXT_NAMES[role], [e])
+        elif role == "sign":
+            add("sign", "Words on the card", [e])
+        elif asset or SIGNATURE_TEXT.search(words):
+            sign.append(e)
+    if sign:
+        low, high = min(_box(e)[1] for e in sign), max(_box(e)[3] for e in sign)
+        left, right = min(_box(e)[0] for e in sign), max(_box(e)[2] for e in sign)
+        sign += [e for e in flat if e.get("type") in ("shape", "line") and e not in sign and low < _box(e)[1] < high and _box(e)[0] >= left - 5 and _box(e)[2] <= right + 5]
+        add("signature", FIXED["signature"], sign)
+    decor = [e for e in parts["decor"] if area(e) < 0.3 * w * h and _box(e)[2] > 0 and _box(e)[0] < w]
+    for e in decor:
+        b = _box(e)
+        add("decor", f"Decoration, {_region((b[0] + b[2]) / 2 / w * 100, (b[1] + b[3]) / 2 / h * 100)}", [e])
+    used: dict[str, int] = {}
+    for it in out:  # two items never have the same name
+        used[it["label"]] = used.get(it["label"], 0) + 1
+        if used[it["label"]] > 1:
+            it["label"] += f" {used[it['label']]}"
+    return out
+
+
+def find_item(items: list[dict], pin: dict, w: float, h: float) -> Optional[dict]:
+    """The item under the pin. The name chosen in the list wins, then the smallest item at that place."""
+    named = [i for i in items if i["label"].lower() == pin["label"].lower()]
+    if len(named) == 1:
+        return named[0]
+    if re.search(r"background|colou?rs", pin["label"], re.I):
+        return None
+    x, y = pin["x"] / 100 * w, pin["y"] / 100 * h
+    under = [i for i in items if any(b[0] - 8 <= x <= b[2] + 8 and b[1] - 8 <= y <= b[3] + 8 for b in i["boxes"])]
+    return min(under, key=lambda i: (i["box"][2] - i["box"][0]) * (i["box"][3] - i["box"][1]), default=None)
+
+
+def items_line(node: dict, w: float, h: float, pictures: dict, name_loc: str = "") -> list[dict]:
+    """What TE-Certificate needs to show the names on the pins: places in percent of the page."""
+    try:
+        return [{"label": i["label"], "left": round(max(0.0, i["box"][0]) / w * 100, 1), "top": round(max(0.0, i["box"][1]) / h * 100, 1),
+                 "width": round((min(w, i["box"][2]) - max(0.0, i["box"][0])) / w * 100, 1), "height": round((min(h, i["box"][3]) - max(0.0, i["box"][1])) / h * 100, 1)}
+                for i in page_items(node, w, h, pictures, name_loc)]
+    except Exception as err:  # only for showing names, so it never stops a certificate
+        print(f"[cert] could not list the items: {err}", flush=True)
+        return []
+
+
+def plan_items(cfg: dict, todo: list[dict]) -> tuple[list[str], int, int]:
+    """Read each note: fills in action, object, size, right, down. Returns what cannot be done."""
+    ask = [t for t in todo if not REMOVE_RE.search(t["note"])]
+    for t in todo:
+        t.update(action="remove", object="", size=0, right=0, down=0)
+    i_t = o_t = 0
+    if ask:
+        lines = "\n".join(f"{t['n']}. {t['item']['label']}: {t['note']}" for t in ask)
+        data, i_t, o_t = _llm_json(cfg, ITEM_SYSTEM, [{"role": "user", "content": lines}], ITEM_SCHEMA)
+        got = {d.get("n"): d for d in data.get("items") or [] if isinstance(d, dict)}
+
+        def num(v: Any, low: int, high: int) -> int:
+            return max(low, min(high, int(v))) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+        for t in ask:
+            d = got.get(t["n"]) or {}
+            size = num(d.get("size_percent"), 0, 220)
+            t.update(action=d.get("action") if d.get("action") in ("replace", "remove", "adjust") else "unclear", object=str(d.get("object") or ""),
+                     size=max(40, size) if size and size != 100 else 0, right=num(d.get("move_right"), -900, 900), down=num(d.get("move_down"), -600, 600))
+    cannot, keep = [], []
+    for t in todo:
+        kind, name = t["item"]["kind"], t["item"]["label"]
+        if t["action"] == "adjust" and not (t["size"] or t["right"] or t["down"]):
+            t["action"] = "unclear"
+        why = ""
+        if t["action"] == "unclear":
+            why = f"I did not understand “{t['note'][:80]}”"
+        elif kind in FIXED and t["action"] != "adjust":
+            why = "it is fixed on every certificate; I can only move it or change its size"
+        elif kind == "person" and t["action"] == "remove":
+            why = "a certificate always shows a person"
+        elif t["action"] == "replace" and kind != "person":
+            t["object"] = picture_service.good_thing(t["object"])
+            if not t["item"]["asset"]:
+                why = "this shape cannot become a picture; I can remove, move or resize it"
+            elif not t["object"]:
+                why = f"I cannot make a picture of “{t['note'][:80]}”"
+        if why:
+            cannot.append(f"{name}: {why}")
+        else:
+            keep.append(t)
+    todo[:] = keep
+    return cannot, i_t, o_t
+
+
+def _my_turn(make: Any) -> Any:
+    """One certificate at a time makes pictures: in a long job, wait for our turn."""
+    until = time.time() + (PICTURE_WAIT_SECONDS if getattr(_long, "on", False) else 0)
+    while True:
+        try:
+            return make()
+        except RuntimeError as err:
+            if "being made right now" not in str(err) or time.time() >= until:
+                raise
+            _live(note="Another certificate is making its pictures. This one is next.")
+            time.sleep(5)
+            _live(note="")
+
+
+def make_item_pictures(cfg: dict, spec: CertSpec, todo: list[dict]) -> tuple[list[str], dict, int, int]:
+    """New pictures for the items that must become something else. Items without a good picture are taken out of `todo`."""
+    want = [t for t in todo if t["action"] == "replace"]
+    if not want:
+        return [], {}, 0, 0
+    things, person = [t for t in want if t["item"]["kind"] != "person"][:3], next((t for t in want if t["item"]["kind"] == "person"), None)
+    i_t = o_t = 0
+    try:
+        if not picture_service.ENABLED:
+            raise RuntimeError("new pictures are switched off")
+        title = f"{event_words(spec).strip(' |')} | {spec.program}".strip(" |")
+        brief = {"who": "", "person": "", "clothes": "", "worn": "", "words": [title.split(" | ")[0].split()[0].lower()] if title else ["x"], "colours": []}
+        if person:
+            _live("theme")
+            about = f"{spec.about} IMPORTANT: a reviewer looked at the finished picture of the person and wrote: \"{person['note'][:200]}\". The new person must be exactly so.".strip()
+            brief, i_t, o_t = picture_service.plan(lambda system, msgs, schema: _llm_json(cfg, system, msgs, schema), title, about, spec.cert_type)
+        words = next((json.loads(w) for w in [picture_service.words_of(spec.pictures)] if w), brief["words"])
+        brief = {**brief, "words": words, "things": [t["object"] for t in things]}
+        ratio = lambda t: round((t["item"]["boxes"][0][2] - t["item"]["boxes"][0][0]) / max(1.0, t["item"]["boxes"][0][3] - t["item"]["boxes"][0][1]), 4)
+        shapes = {**({"person": ratio(person)} if person else {}), **{f"thing{n}": ratio(t) for n, t in enumerate(things)}}
+        _live("picture")
+        only = (*(["person"] if person else []), *(["things"] if things else []))
+        made = _my_turn(lambda: picture_service.make(brief, spec.work_name, spec.cert_type, only=only, shapes=shapes))
+    except Exception as err:
+        print(f"[cert] no picture for the pin: {err}", flush=True)
+        todo[:] = [t for t in todo if t["action"] != "replace"]
+        return [f"{t['item']['label']}: the new picture could not be made ({str(err)[:140]})" for t in want], {}, i_t, o_t
+    cannot = []
+    for t in want:
+        key = "person" if t is person else f"thing{things.index(t)}" if t in things else ""
+        if made.get(key):
+            t["made"] = {**made[key], "label": t["object"] if key != "person" else ""}
+        else:
+            cannot.append(f"{t['item']['label']}: no picture was good enough, please ask again")
+            todo.remove(t)
+    return cannot, brief, i_t, o_t
+
+
+def _item_box(item: dict, t: dict, share: float, w: float, h: float) -> tuple:
+    """The new place of an item: resized around its middle (a person stays on the bottom edge), and never off the page."""
+    x0, y0, x1, y1 = item["boxes"][0] if t["size"] else item["box"]
+    k = 1 + (t["size"] / 100 - 1) * share if t["size"] else 1.0
+    nw, nh = (x1 - x0) * k, (y1 - y0) * k
+    cx, cy = (x0 + x1) / 2 + t["right"] * share, (y0 + y1) / 2 + t["down"] * share
+    left, top = cx - nw / 2, y1 - nh if item["kind"] == "person" else cy - nh / 2
+    return max(0.0, min(left, w - nw)), max(0.0, min(top, h - nh)), nw, nh
+
+
+def change_items(sess: Any, spec: CertSpec, design_id: str, page: int, name_loc: str, todo: list[dict], pid: Optional[str]) -> tuple[list[str], list[str], str, list[dict]]:
+    """Change only the pinned items in our own saved design: (changed, not changed, open transaction, item list). The caller saves or cancels it."""
+    changed, cannot, left = [], [], list(todo)
+    while True:  # when Canva refuses one item, start again without it, so nothing half-done stays
+        txn, _, _, data = _open_transaction(sess, design_id, pid, page_index=page)
+        w, h = page_size(data, page)
+        changed = []
+        failed = None
+
+        def items() -> list[dict]:
+            return page_items(page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=page), page), w, h, spec.pictures, name_loc)
+
+        try:
+            for t in left:
+                failed = t
+                now = page_items(page_node(data, page), w, h, spec.pictures, name_loc) if t is left[0] else items()
+                item = next((i for i in now if i["ids"] == t["item"]["ids"]), None) or next((i for i in now if i["label"] == t["item"]["label"] and i["kind"] == t["item"]["kind"]), None)
+                if not item:
+                    raise CanvaError("it is no longer on the design")
+                name = item["label"]
+                same = [i for i in now if item["kind"] == "thing" and i["asset"] == item["asset"]] or [item]  # the small copy changes together with the large one
+                ids = [x for i in same for x in i["ids"]]
+                if t["action"] == "remove":
+                    _edit(sess, txn, [{"type": "delete_element", "locator_id": x} for x in ids], pid, page_index=page)
+                    if {x for i in items() for x in i["ids"]} & set(ids):
+                        raise CanvaError("Canva did not remove it")
+                    changed.append(f"{name} removed")
+                elif t["action"] == "replace":
+                    _edit(sess, txn, [{"type": "update_fill", "locator_id": x, "asset_type": "image", "asset_id": t["asset"], "alt_text": "Certificate artwork"} for x in ids], pid, page_index=page)
+                    flat = {e["locator_id"]: e for n in page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=page), page)["elements"] for e in _inside(n)}
+                    if any(_picture(flat.get(x) or {}).get("mediaId") != t["asset"] for x in ids):
+                        raise CanvaError("Canva did not place the new picture")
+                    changed.append("a new person" if item["kind"] == "person" else f"{name} is now a {t['object']}")
+                if t["size"] or t["right"] or t["down"]:
+                    others = [b for i in now if (i["kind"] in {*TEXT_NAMES, *FIXED} or (item["kind"] != "person" and i["kind"] in ("person", "thing"))) and i["ids"] != item["ids"] for b in i["boxes"]]
+                    solid = item["boxes"][0] if t["size"] else item["box"]
+                    before = sum(_overlap(solid, b) for b in others)
+                    for share in (1.0, 0.66, 0.33) if max(abs(t["right"]), abs(t["down"])) <= 80 else (1.0,):  # a far move is done fully or not at all
+                        l, tp, nw, nh = _item_box(item, t, share, w, h)
+                        if sum(_overlap((l, tp, l + nw, tp + nh), b) for b in others) <= before + 4 and (abs(l - solid[0]) + abs(tp - solid[1]) + abs(nw - solid[2] + solid[0]) > 2):
+                            break
+                    else:
+                        raise CanvaError("there is no room, it would cover text or another item")
+                    ops: list[dict] = []
+                    if t["size"]:
+                        ops = [{"type": "resize_element", "locator_id": item["ids"][0], "width": round(nw, 1), "height": round(nh, 1)},
+                               {"type": "position_element", "locator_id": item["ids"][0], "left": round(l, 1), "top": round(tp, 1)}]
+                    else:
+                        dx, dy = l - item["box"][0], tp - item["box"][1]
+                        ops = [{"type": "position_element", "locator_id": x, "left": round(b[0] + dx, 1), "top": round(b[1] + dy, 1)} for x, b in zip(item["ids"], item["boxes"])]
+                    _edit(sess, txn, ops, pid, page_index=page)
+                    flat = {e["locator_id"]: _box(e) for n in page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=page), page)["elements"] for e in _inside(n)}
+                    for o in ops:
+                        if o["type"] == "position_element" and (o["locator_id"] not in flat or abs(flat[o["locator_id"]][0] - o["left"]) + abs(flat[o["locator_id"]][1] - o["top"]) > 4):
+                            raise CanvaError("Canva did not move it to the right place")
+                    if t["action"] == "adjust":
+                        what = [f"{abs(round((nw / max(1.0, solid[2] - solid[0]) - 1) * 100))}% {'larger' if t['size'] > 100 else 'smaller'}"] if t["size"] else []
+                        changed.append(f"{name} ({', '.join([*what, *(['moved'] if t['right'] or t['down'] else [])])})")
+            _live("check")
+            node = page_node(_read_txn(sess, design_id, txn, ["design_content"], page_index=page), page)
+            return changed, cannot, txn, [node, w, h]
+        except Exception as err:
+            _cancel_txn(sess, txn)
+            if failed is None:
+                raise
+            print(f"[cert] pin {failed['n']} ({failed['item']['label']}) not changed: {err}", flush=True)
+            cannot.append(f"{failed['item']['label']}: {re.sub(r'^edit-design: ', '', str(err))[:140]}")
+            left.remove(failed)
+            if not left:
+                return [], cannot, "", []
+
+
 def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, job_key: str, job: Optional[dict],
+                 progress_id: Optional[str], program: str = "", about: str = "") -> CertResult:
+    """Change a saved certificate exactly as the CST reviewer asked. A pin changes only the item under it, everything else goes the usual way."""
+    found = FEEDBACK_RE.search(message)
+    pins, rest = split_pins(found.group(1))
+    if not pins:
+        return _revise_general(message, history, cfg, connector, job_key, job, progress_id, program, about)
+    job = job or {}
+    asked = REVISE_DESIGN_RE.search(message)
+    design_id = asked.group(1) if asked else str(job.get("design_id") or "")
+    same_job = bool(job.get("spec")) and job.get("design_id") == design_id
+    page = int((asked and asked.group(2)) or (same_job and job.get("page")) or 1)
+    i_t = o_t = 0
+    if not design_id or design_id in {i["id"] for i in VOLUNTEER_POOL + STUDENT_POOL}:
+        return _revise_general(message, history, cfg, connector, job_key, job, progress_id, program, about)  # it says why this is not possible
+
+    def failed(why: str) -> CertResult:
+        return CertResult(f"Revision: failed\n**Not changed:** {why}", status="error", in_tok=i_t, out_tok=o_t)
+
+    if same_job:
+        spec = normalise(CertSpec.from_dict(job["spec"]))
+    else:
+        _, data, i_t, o_t = extract(FEEDBACK_RE.sub("", message), [], cfg, None)
+        spec = normalise(merge(CertSpec(), data))
+        if missing_fields(spec):
+            return failed("I could not read the event details for this certificate.")
+    spec.program, spec.about = program or spec.program, about or spec.about
+    name_loc = str(job.get("name_locator") or "") if same_job else ""
+
+    # 1. what is under each pin?
+    cannot, todo, words = [], [], []
+    try:
+        with mcp_session(connector) as sess:
+            txn, _, _, data = _open_transaction(sess, design_id, progress_id, page_index=page)
+            _cancel_txn(sess, txn)
+        w, h = page_size(data, page)
+        items = page_items(page_node(data, page), w, h, spec.pictures, name_loc)
+    except Exception as err:
+        print(f"[cert] could not read the pinned design: {err}", flush=True)
+        return failed(str(err)[:300])
+    flat = bool(spec.pictures.get("back")) and not any(k.startswith("thing") for k in spec.pictures)
+    for pin in pins:
+        item = find_item(items, pin, w, h)
+        kind = item["kind"] if item else ""
+        if not pin["note"]:
+            cannot.append(f"pin {pin['n']} ({item['label'] if item else pin['label']}): nothing was written, so I don't know what to change")
+        elif kind in TEXT_NAMES:
+            words.append(f"{'The sentence with the event name' if kind == 'body' else 'The ' + TEXT_NAMES[kind].lower()}: {pin['note']}")
+        elif kind == "person" and not item["key"]:
+            words.append(f"The person: {pin['note']}")  # an approved design: another approved person is used
+        elif kind == "sign":
+            cannot.append("Words on the card: they are fixed (“Thank You” for volunteers, “You did it!” for students)")
+        elif item:
+            todo.append({"n": pin["n"], "note": pin["note"], "item": item})
+        elif re.search(r"background|colou?rs", pin["label"], re.I):
+            words.append(f"The background: {pin['note']}")
+        elif re.search(r"decorat|logo|signature|person|photo", pin["label"], re.I):
+            cannot.append(f"pin {pin['n']} ({pin['label']}): " + ("on this older certificate the objects are one flat picture with the background, so one alone cannot change. Ask for a new background, or make the certificate again"
+                                                                   if flat else "there is no single item at this place"))
+        else:
+            words.append(f"{pin['note']} (at the {_region(pin['x'], pin['y'])} of the page)")
+    if rest:
+        words.append(rest)
+
+    # 2. texts, background and everything that is not one picture
+    first: Optional[CertResult] = None
+    if words:
+        a, b = found.span(1)
+        first = _revise_general(message[:a] + "\n".join(words) + message[b:], history, cfg, connector, job_key, job, progress_id, program, about)
+        i_t, o_t = i_t + first.in_tok, o_t + first.out_tok
+        if first.status == "done":
+            job = STORE.get(job_key) or job
+            spec, design_id, page, name_loc = normalise(CertSpec.from_dict(job["spec"])), job["design_id"], int(job.get("page") or 1), str(job.get("name_locator") or "")
+        else:
+            cannot += first.cannot
+
+    # 3. the single items
+    changed: list[str] = []
+    brief: dict = {}
+    if todo:
+        try:
+            no, a, b = plan_items(cfg, todo)
+            cannot, i_t, o_t = cannot + no, i_t + a, o_t + b
+        except Exception as err:
+            print(f"[cert] could not read the pins: {err}", flush=True)
+            cannot += [f"{t['item']['label']}: the AI model could not read the request, please try again" for t in todo]
+            todo = []
+        no, brief, a, b = make_item_pictures(cfg, spec, todo)
+        cannot, i_t, o_t = cannot + no, i_t + a, o_t + b
+    downloads: list[str] = []
+    out = {"design_id": design_id, "page": page, "size": [w, h], "design_url": f"https://www.canva.com/design/{design_id}/edit", **(job if job.get("design_id") == design_id else {})}
+    if todo:
+        txn = ""
+        try:
+            with mcp_session(connector) as sess:
+                _live("canva")
+                old, new = dict(spec.pictures), {}
+                grp = (old.get("back") or {}).get("grp") or ""
+                for t in todo:
+                    if t.get("made"):
+                        key = t["item"]["key"] or "extra"
+                        up = picture_service.upload_and_add(lambda tool, args: call(sess, tool, args), {key if key != "extra" else "thing0": t["made"]}, brief, spec.work_name, spec.cert_type, grp=grp)
+                        t["pic"] = next(iter(up.values()))
+                        t["asset"] = t["pic"]["asset"]
+                changed, no, txn, seen = change_items(sess, spec, design_id, page, name_loc, todo, progress_id)
+                cannot += no
+                if changed:
+                    refused = {x.split(":")[0] for x in no}
+                    for t in todo:
+                        key = t["item"]["key"]
+                        if t["item"]["label"] in refused or not key:
+                            continue
+                        if t["action"] == "remove":
+                            new[key] = spec.pictures.pop(key, None)
+                        elif t.get("pic"):
+                            new[key] = spec.pictures.get(key)
+                            spec.pictures[key] = t["pic"]
+                    url = _draft_preview(sess, design_id, txn, page) if getattr(_long, "on", False) else ""
+                    out.update(items=items_line(seen[0], seen[1], seen[2], spec.pictures, name_loc), **({"preview_url": url} if url else {}))
+                    _commit(sess, txn, progress_id)
+                    txn = ""
+                    picture_service.reject({k: v for k, v in new.items() if v})
+                    picture_service.link(spec.pictures, design_id)
+                    downloads = _export(sess, design_id, spec.output_format, progress_id, **export_size([w, h]), pages=[page] if spec.target_design_id else None)
+        except Exception as err:
+            if txn:
+                with mcp_session(connector) as sess:
+                    _cancel_txn(sess, txn)
+            print(f"[cert] pins failed: {err}", flush=True)
+            changed = []
+            cannot += [f"{t['item']['label']}: {str(err)[:140]}" for t in todo]
+    done_first = bool(first and first.status == "done")
+    if not changed and not done_first:
+        return failed("; ".join(dict.fromkeys(cannot)) or "I did not find a change in this request.")
+    if not changed and first:
+        first.changed, first.cannot = first.changed, list(dict.fromkeys([*first.cannot, *cannot]))
+        first.text = _revision_text(first.changed, first.cannot, first.text)
+        first.in_tok, first.out_tok = i_t, o_t
+        return first
+    box = job.get("name_box") or {}
+    STORE.put(job_key, {**out, "status": "done", "spec": asdict(spec), "raw": asdict(spec), "connector_id": connector.get("id"), "transaction_id": "", "name_box": box, "name_locator": name_loc})
+    if done_first:
+        changed, cannot = first.changed + changed, first.cannot + cannot
+    return _revision_reply(spec, out, downloads, changed, list(dict.fromkeys(cannot)), [], box, connector, i_t, o_t)
+
+
+def _revision_text(changed: list[str], cannot: list[str], old: str) -> str:
+    text = re.sub(r"\n?\*\*Not changed:\*\*[^\n]*\n?", "\n", old)
+    return re.sub(r"(\*\*Changed:\*\*[^\n]*\n?)", lambda m: m[1].rstrip("\n") + (f"\n\n**Not changed:** {'; '.join(cannot)}\n" if cannot else "\n"), text, count=1)
+
+
+def _revision_reply(spec: CertSpec, out: dict, downloads: list[str], changed: list[str], cannot: list[str], notes: list[str], box: dict,
+                    connector: dict, i_t: int, o_t: int) -> CertResult:
+    name = spec.names[0] if spec.names else " "
+    dl = " · ".join(f"[download {i + 1}]({u})" for i, u in enumerate(downloads)) or "export link unavailable"
+    lines = ["Revision: done", "Saved 1 certificate in Canva:", f"- **{name}**: [Canva]({out['design_url']}) · {dl}", f"\n**Changed:** {'; '.join(changed)}"]
+    if cannot:
+        lines.append(f"\n**Not changed:** {'; '.join(cannot)}")
+    lines.append(f"\nCanva design: {out['design_id']}, page {out['page']}")
+    if box:
+        lines.append(f"\nName box: {json.dumps({**box, 'blank': not name.strip()})}")
+    if out.get("items"):
+        lines.append(f"\nItems: {json.dumps(out['items'], ensure_ascii=False)}")
+    lines += [f"\nNote: {n}" for n in notes]
+    src = _source(connector, "Certificate changed", design_title(spec, name), out)
+    return CertResult("\n".join(lines), sources=[src], status="done", design_url=out["design_url"], name_box=box, in_tok=i_t, out_tok=o_t, changed=changed, cannot=cannot)
+
+
+def _revise_general(message: str, history: list[dict], cfg: dict, connector: dict, job_key: str, job: Optional[dict],
                  progress_id: Optional[str], program: str = "", about: str = "") -> CertResult:
     """Change a certificate that is already saved in Canva, exactly as the CST reviewer asked."""
     feedback = FEEDBACK_RE.search(message).group(1)
@@ -2931,7 +3388,7 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
     i_t = o_t = 0
 
     def stop(why: str) -> CertResult:
-        return CertResult(f"Revision: failed\n**Not changed:** {why}", status="error", in_tok=i_t, out_tok=o_t)
+        return CertResult(f"Revision: failed\n**Not changed:** {why}", status="error", in_tok=i_t, out_tok=o_t, cannot=[why])
 
     if not design_id:
         return stop("I don't know which Canva design to change. Generate the certificate again.")
@@ -3022,8 +3479,8 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                     spec.theme, spec.variant, spec.avoid_look, spec.look_id = plan["theme"], 0, old.look_id or "-", ""
                     if old.pictures:  # CST did not want what is replaced here, so it never comes back
                         keep = "person" if only_scene else "back" if plan["who"] and not about_back else ""
-                        spec.pictures = {k: v for k, v in old.pictures.items() if k == keep}
-                        picture_service.reject({k: v for k, v in old.pictures.items() if k != keep})
+                        spec.pictures = {k: v for k, v in old.pictures.items() if picture_service.base(k) == keep}
+                        picture_service.reject({k: v for k, v in old.pictures.items() if picture_service.base(k) != keep})
                     spec.pictures = {**spec.pictures, **ready}
                     spec.who = plan["who"] or old.who
                     spec.back_colour = plan["back"] or ("" if about_back else old.back_colour or (old.scene_id[7:] if old.scene_id.startswith("colour:") else ""))
@@ -3085,6 +3542,8 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
                 if not changed:
                     _cancel_txn(sess, txn)
                     return stop("; ".join(cannot))
+                out["items"] = items_line(page_node(_read_txn(sess, out["design_id"], txn, ["design_content"], page_index=out["page"]), out["page"]), w, h, spec.pictures,
+                                          roles["name"].locator_id if roles.get("name") else "")
                 _commit(sess, txn, progress_id)
             except Exception:
                 if txn:
@@ -3103,16 +3562,7 @@ def revise_saved(message: str, history: list[dict], cfg: dict, connector: dict, 
     spec.avoid_look = spec.keep_look = spec.keep_scene = ""
     STORE.put(job_key, {**out, "status": "done", "spec": asdict(spec), "raw": asdict(spec), "connector_id": connector.get("id"),
                         "transaction_id": "", "name_box": box, "name_locator": roles["name"].locator_id if roles.get("name") else ""})
-    dl = " · ".join(f"[download {i + 1}]({u})" for i, u in enumerate(downloads)) or "export link unavailable"
-    lines = ["Revision: done", "Saved 1 certificate in Canva:", f"- **{name}**: [Canva]({out['design_url']}) · {dl}", f"\n**Changed:** {'; '.join(changed)}"]
-    if cannot:
-        lines.append(f"\n**Not changed:** {'; '.join(cannot)}")
-    lines.append(f"\nCanva design: {out['design_id']}, page {out['page']}")
-    if box:
-        lines.append(f"\nName box: {json.dumps({**box, 'blank': not name.strip()})}")
-    lines += [f"\nNote: {n}" for n in notes]
-    src = _source(connector, "Certificate changed", design_title(spec, name), out)
-    return CertResult("\n".join(lines), sources=[src], status="done", design_url=out["design_url"], name_box=box, in_tok=i_t, out_tok=o_t)
+    return _revision_reply(spec, out, downloads, changed, cannot, notes, box, connector, i_t, o_t)
 
 
 # ======================================================================= public entry points
@@ -3484,6 +3934,8 @@ def approve(job_key: str, connector: dict, progress_id: Optional[str] = None) ->
     if job.get("name_box") and (job.get("target_design_id") or spec.reads_name_box):
         lines.append(f"\nCanva design: {job['design_id']}, page {int(job.get('page') or 1)}")
         lines.append(f"\nName box: {json.dumps({**job['name_box'], 'blank': not first.strip()})}")
+        if job.get("items"):
+            lines.append(f"\nItems: {json.dumps(job['items'], ensure_ascii=False)}")
     if job.get("look"):
         lines.append(f"\nDesign {job['look']}")
     for n in notes:

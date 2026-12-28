@@ -85,6 +85,17 @@ DULL = {"team", "everest", "event", "events", "activity", "program", "programme"
         "the", "and", "for", "with", "from", "day", "chennai", "ota", "one", "all", "new", "online"}
 
 
+# Where the objects stand on the 1200 x 816 page, always outside the text: (centre x, centre y, room wide, room high).
+# The first place is the large one, the second a small copy at the right edge.
+PLACES = {"thing0": [(86, 92, 156, 170), (1167, 352, 56, 64)], "thing1": [(1113, 80, 152, 148), (1167, 566, 54, 62)], "thing2": [(84, 318, 134, 156)]}
+KIND = re.compile(r"person|back|thing[0-2]")
+
+
+def base(kind: str) -> str:
+    """The objects belong to the background: they are chosen, kept and thrown out together with it."""
+    return "back" if kind.startswith("thing") else kind
+
+
 def say(text: str) -> None:
     print(f"[pictures] {text}", flush=True)
 
@@ -105,6 +116,9 @@ def _db():
         c.execute("CREATE TABLE IF NOT EXISTS runs (at REAL)")
         if "card" not in {r["name"] for r in c.execute("PRAGMA table_info(pictures)")}:
             c.execute("ALTER TABLE pictures ADD COLUMN card TEXT DEFAULT 'Thank You'")  # all pictures made before this say Thank You
+        if "label" not in {r["name"] for r in c.execute("PRAGMA table_info(pictures)")}:
+            c.execute("ALTER TABLE pictures ADD COLUMN label TEXT DEFAULT ''")  # what an object shows, for example "bell"
+            c.execute("ALTER TABLE pictures ADD COLUMN grp TEXT DEFAULT ''")  # a background and its objects
         with c:
             yield c
     finally:
@@ -112,7 +126,7 @@ def _db():
 
 
 def _as_pic(r: sqlite3.Row) -> dict:
-    return {"id": r["id"], "asset": r["asset"], "w": r["w"], "h": r["h"], "who": r["who"]}
+    return {"id": r["id"], "asset": r["asset"], "w": r["w"], "h": r["h"], "who": r["who"], "label": r["label"], "grp": r["grp"]}
 
 
 def find(text: str, audience: str = "volunteer") -> dict:
@@ -120,10 +134,15 @@ def find(text: str, audience: str = "volunteer") -> dict:
     out: dict[str, dict] = {}
     with _db() as c:
         for r in c.execute("SELECT * FROM pictures WHERE status='approved' AND asset<>'' ORDER BY used, id").fetchall():
+            if r["kind"].startswith("thing"):
+                continue  # they come with their background
             if r["kind"] == "person" and r["card"] != " ".join(CARD[audience]):
                 continue  # a student never gets a "Thank You" card
             if r["kind"] not in out and any(re.search(rf"\b{re.escape(w)}\b", text, re.I) for w in json.loads(r["words"])):
                 out[r["kind"]] = _as_pic(r)
+        if out.get("back", {}).get("grp"):
+            for r in c.execute("SELECT * FROM pictures WHERE status='approved' AND asset<>'' AND kind LIKE 'thing%' AND grp=? ORDER BY id", (out["back"]["grp"],)).fetchall():
+                out[r["kind"]] = _as_pic(r)  # the newest one, when an object was changed later
         for p in out.values():
             c.execute("UPDATE pictures SET used=? WHERE id=?", (time.time(), p["id"]))
     return out
@@ -136,8 +155,17 @@ def link(pics: dict, design_id: str) -> None:
             c.execute("UPDATE pictures SET design=? WHERE id=? AND status='pending'", (design_id, p["id"]))
 
 
+def words_of(pics: dict) -> str:
+    """The words the background of this certificate is found by, so a changed object is found together with it."""
+    n = (pics.get("back") or pics.get("person") or {}).get("id")
+    with _db() as c:
+        row = c.execute("SELECT words FROM pictures WHERE id=?", (n,)).fetchone() if n else None
+    return row["words"] if row else ""
+
+
 def approve(design_id: str) -> int:
     with _db() as c:
+        c.execute("UPDATE pictures SET status='approved' WHERE design=? AND status='pending' AND kind LIKE 'thing%'", (design_id,))
         return c.execute("UPDATE pictures SET status='approved' WHERE design=? AND status='pending'", (design_id,)).rowcount
 
 
@@ -154,6 +182,15 @@ def _clean(text: Any, most: int) -> str:
     """Plain words only, or "" when the text is not usable in a picture instruction."""
     t = " ".join(str(text or "").split()).strip(" .,")
     return t if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ,'’-]{2,%d}" % most, t) and not UNSAFE.search(t) else ""
+
+
+NOT_A_THING = re.compile(r"\b(person|people|man|woman|child|girl|boy|text|word|letter|sign|signboard|board|banner|poster|placard|newspaper|certificate|number plate|licen[cs]e plate|temple|church|mosque)s?\b")
+
+
+def good_thing(name: Any) -> str:
+    """The object in plain words, or "" when it cannot be a picture on a certificate."""
+    t = _clean(name, 28).lower() if isinstance(name, str) else ""
+    return "" if not t or NOT_A_THING.search(t) else t
 
 
 def suits(llm: Callable[..., tuple], title: str, about: str, designs: list[str]) -> tuple[int, str, int, int]:
@@ -179,8 +216,7 @@ def plan(llm: Callable[..., tuple], title: str, about: str, audience: str = "vol
     for _ in range(2):
         data, a, b = llm(BRIEF_SYSTEM, msgs, BRIEF_SCHEMA)
         i_t, o_t = i_t + a, o_t + b
-        things = [t.strip().lower() for t in data.get("things") or [] if isinstance(t, str) and _clean(t, 28)]
-        things = [t for t in things if not re.search(r"\b(person|people|man|woman|child|girl|boy|text|word|letter|sign|signboard|board|banner|poster|placard|newspaper|certificate|number plate|licen[cs]e plate|temple|church|mosque)s?\b", t)][:3]
+        things = [t for t in map(good_thing, data.get("things") or []) if t][:3]
         words = [w.lower() for w in data.get("words") or [] if isinstance(w, str) and w.lower() in known][:3] or sorted(known, key=len, reverse=True)[:1]
         brief = {"who": data.get("who") if data.get("who") in WHO else "", "person": _clean(data.get("person"), 160), "clothes": _clean(data.get("clothes"), 110),
                  "colours": list(dict.fromkeys(c for c in data.get("colours") or [] if c in COLOURS))[:2], "things": things, "words": words}
@@ -227,7 +263,7 @@ def _right_card(asked: list, got: Any) -> None:
 def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
     """Let the worker on the host make the pictures and save them here."""
     try:
-        r = requests.post(f"{WORKER_URL}/make", json={k: job[k] for k in ("person", "things", "colours", "seed", "event", "card")},
+        r = requests.post(f"{WORKER_URL}/make", json={k: job[k] for k in ("person", "things", "colours", "shapes", "seed", "event", "card")},
                           headers={"X-Picture-Token": WORKER_TOKEN}, timeout=(5, MAX_SECONDS + 120))
     except Exception as err:
         raise RuntimeError(f"the picture worker at {WORKER_URL} does not answer ({type(err).__name__})") from None
@@ -240,7 +276,7 @@ def _ask_worker(job: dict, out: Path) -> dict[str, dict]:
     _right_card(job["card"], body.get("card"))
     done = {}
     for kind, p in (body.get("pictures") or {}).items():
-        if kind in ("person", "back"):
+        if KIND.fullmatch(kind):
             (out / f"{kind}.png").write_bytes(base64.b64decode(p["png"]))
             done[kind] = {"file": str(out / f"{kind}.png"), "w": int(p["w"]), "h": int(p["h"])}
     say(f"the worker made {', '.join(done) or 'nothing usable'}")
@@ -252,8 +288,9 @@ def describe(brief: dict) -> str:
             f"{' and '.join(brief['colours'])} background with {', '.join(brief['things'])}")
 
 
-def make(brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict]:
-    """Make the two pictures. Returns {"person": {"file", "w", "h"}, "back": {...}} with only the good ones. Raises when it cannot run."""
+def make(brief: dict, event: str, audience: str = "volunteer", only: tuple = (), shapes: Optional[dict] = None) -> dict[str, dict]:
+    """Make the person, the background and its objects. Returns {"person": {"file", "w", "h"}, "back": ..., "thing0": ...} with only the good ones.
+    `only`: for a change request, just these ("person" and/or "things"), with `shapes` = width / height of the pictures they replace. Raises when it cannot run."""
     worker = DIR / "make_picture.py"
     for need in () if WORKER_URL else (worker, Path(PYTHON), DIR / "PatrickHand-Regular.ttf"):
         if not need.exists():
@@ -274,11 +311,12 @@ def make(brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict
                 raise RuntimeError(f"only {free_gb():.0f} GB memory is free, {START_GB:.0f} GB is needed")
         out = DIR / "made" / time.strftime("%Y%m%d-%H%M%S")
         out.mkdir(parents=True, exist_ok=True)
-        job = {"person": PERSON_PROMPT.format(person=brief["person"], clothes=brief["clothes"], worn=f" and {brief['worn']}" if brief["worn"] else ""),
-               "things": [THING_PROMPT.format(thing=t) for t in brief["things"]], "colours": [COLOURS[c] for c in brief["colours"]],
+        job = {"person": PERSON_PROMPT.format(person=brief["person"], clothes=brief["clothes"], worn=f" and {brief['worn']}" if brief["worn"] else "") if not only or "person" in only else "",
+               "things": [THING_PROMPT.format(thing=t) for t in brief["things"]] if not only or "things" in only else [],
+               "colours": [] if only else [COLOURS[c] for c in brief["colours"]], "shapes": shapes or {},
                "out": str(out), "seed": random.randrange(1, 10**6), "card": CARD[audience]}
         (out / "job.json").write_text(json.dumps({**job, "event": event}, indent=1), "utf-8")
-        say(f"making pictures for “{event}”: {describe(brief)}")
+        say(f"making pictures for “{event}”: {describe(brief) if not only else ' and '.join(['a new person'] * ('person' in only) + brief['things'] * ('things' in only))}")
         started = time.time()
         if WORKER_URL:
             return _ask_worker({**job, "event": event}, out)
@@ -304,10 +342,10 @@ def make(brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict
             raise RuntimeError(f"the picture job failed, see {out / 'log.txt'}")
         sizes = json.loads((out / "result.json").read_text("utf-8"))
         _right_card(job["card"], sizes.pop("card", None))
-        if sizes.pop("style", None) != 2:
+        if sizes.pop("style", None) != 3:
             raise RuntimeError("make_picture.py is an old version, please replace it")
         say(f"made {', '.join(sizes) or 'nothing usable'} in {time.time() - started:.0f}s")
-        return {k: {"file": str(out / f"{k}.png"), "w": v[0], "h": v[1]} for k, v in sizes.items() if k in ("person", "back")}
+        return {k: {"file": str(out / f"{k}.png"), "w": v[0], "h": v[1]} for k, v in sizes.items() if KIND.fullmatch(k)}
 
 
 # ---------------------------------------------------------------- Canva
@@ -349,14 +387,17 @@ def upload(call: Callable[[str, dict], Any], file: str) -> str:
     return found
 
 
-def upload_and_add(call: Callable[[str, dict], Any], made: dict[str, dict], brief: dict, event: str, audience: str = "volunteer") -> dict[str, dict]:
+def upload_and_add(call: Callable[[str, dict], Any], made: dict[str, dict], brief: dict, event: str, audience: str = "volunteer", grp: str = "") -> dict[str, dict]:
     out = {}
+    grp = grp or f"{time.time():.3f}"
     for kind, m in made.items():
         asset = upload(call, m["file"])
+        who = brief.get("who", "") if kind == "person" else ""
+        label = m.get("label") or (brief["things"][int(kind[-1])] if kind.startswith("thing") and int(kind[-1]) < len(brief["things"]) else "")
         with _db() as c:
-            n = c.execute("INSERT INTO pictures (made, event, kind, who, words, asset, w, h, file, card) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                          (time.time(), event, kind, brief["who"] if kind == "person" else "", json.dumps(brief["words"]), asset, m["w"], m["h"], m["file"], " ".join(CARD[audience]))).lastrowid
-        out[kind] = {"id": n, "asset": asset, "w": m["w"], "h": m["h"], "who": brief["who"] if kind == "person" else ""}
+            n = c.execute("INSERT INTO pictures (made, event, kind, who, words, asset, w, h, file, card, label, grp) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (time.time(), event, kind, who, json.dumps(brief["words"]), asset, m["w"], m["h"], m["file"], " ".join(CARD[audience]), label, grp)).lastrowid
+        out[kind] = {"id": n, "asset": asset, "w": m["w"], "h": m["h"], "who": who, "label": label, "grp": grp}
     return out
 
 
