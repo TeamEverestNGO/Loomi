@@ -32,10 +32,24 @@ export default function PipelineBuilderModal({ onClose, initialKind = 'skill', e
   const [sampleJson, setSampleJson] = useState({});
   const [saving, setSaving] = useState(false);
 
+  // Zoho Creator cascading dropdown state
+  const [zohoApps, setZohoApps] = useState([]);
+  const [zohoReports, setZohoReports] = useState([]);
+  const [zohoForms, setZohoForms] = useState([]);
+  const [sourceReportFields, setSourceReportFields] = useState([]);
+  const [targetFields, setTargetFields] = useState([]);
+  const [loadingMeta, setLoadingMeta] = useState(false);
+  const [customAppMode, setCustomAppMode] = useState(false);
+
   useEffect(() => {
     fetch('/api/skills')
       .then((r) => (r.ok ? r.json() : []))
       .then((list) => setSkills(Array.isArray(list) ? list : []))
+      .catch(() => {});
+
+    fetch('/api/pipelines/zoho/apps')
+      .then((r) => (r.ok ? r.json() : { apps: [] }))
+      .then((d) => setZohoApps(Array.isArray(d.apps) ? d.apps : []))
       .catch(() => {});
 
     setStep(1);
@@ -69,6 +83,74 @@ export default function PipelineBuilderModal({ onClose, initialKind = 'skill', e
     }
     setSampleFile(null);
   }, [editing, initialKind]);
+
+  // Fetch reports & forms whenever selected Zoho App changes
+  useEffect(() => {
+    const app = (zohoApp || '').trim();
+    if (!app) {
+      setZohoReports([]);
+      setZohoForms([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingMeta(true);
+    Promise.all([
+      fetch(`/api/pipelines/zoho/reports?app=${encodeURIComponent(app)}`).then((r) => (r.ok ? r.json() : { reports: [] })).catch(() => ({ reports: [] })),
+      fetch(`/api/pipelines/zoho/forms?app=${encodeURIComponent(app)}`).then((r) => (r.ok ? r.json() : { forms: [] })).catch(() => ({ forms: [] })),
+    ]).then(([repData, formData]) => {
+      if (cancelled) return;
+      setZohoReports(Array.isArray(repData.reports) ? repData.reports : []);
+      setZohoForms(Array.isArray(formData.forms) ? formData.forms : []);
+      setLoadingMeta(false);
+    });
+    return () => { cancelled = true; };
+  }, [zohoApp]);
+
+  // Fetch fields for Source Report (Step 3)
+  useEffect(() => {
+    const app = (zohoApp || '').trim();
+    const rep = (sourceReport || '').trim();
+    if (!app || !rep) {
+      setSourceReportFields([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/pipelines/zoho/fields?app=${encodeURIComponent(app)}&report=${encodeURIComponent(rep)}`)
+      .then((r) => (r.ok ? r.json() : { report_fields: [] }))
+      .then((d) => { if (!cancelled) setSourceReportFields(Array.isArray(d.report_fields) ? d.report_fields : []); })
+      .catch(() => { if (!cancelled) setSourceReportFields([]); });
+    return () => { cancelled = true; };
+  }, [zohoApp, sourceReport]);
+
+  // Fetch fields for Target Form / Report (Step 4)
+  useEffect(() => {
+    const app = (zohoApp || '').trim();
+    const form = (targetForm || '').trim();
+    const rep = (targetReport || '').trim();
+    if (!app || (!form && !rep)) {
+      setTargetFields([]);
+      return;
+    }
+    let cancelled = false;
+    const qs = new URLSearchParams({ app });
+    if (form) qs.set('form', form);
+    if (rep) qs.set('report', rep);
+    fetch(`/api/pipelines/zoho/fields?${qs.toString()}`)
+      .then((r) => (r.ok ? r.json() : { form_fields: [], report_fields: [] }))
+      .then((d) => {
+        if (cancelled) return;
+        const merged = new Map();
+        (d.form_fields || []).forEach((f) => merged.set(f.link_name, f));
+        (d.report_fields || []).forEach((f) => {
+          if (!merged.has(f.link_name)) merged.set(f.link_name, { ...f, kind: 'text' });
+        });
+        setTargetFields(Array.from(merged.values()));
+      })
+      .catch(() => { if (!cancelled) setTargetFields([]); });
+    return () => { cancelled = true; };
+  }, [zohoApp, targetForm, targetReport]);
+
+  const sampleFieldNames = Object.keys(sampleJson || {}).filter((k) => k && k !== 'field_mappings');
 
   const runSample = async () => {
     if (!sampleFile) {
@@ -272,15 +354,53 @@ export default function PipelineBuilderModal({ onClose, initialKind = 'skill', e
       {/* Step 3: Source Report & Input Subagents */}
       {step === 3 && (
         <section className="rounded-2xl border border-line/80 bg-surface/85 p-5 shadow-sm space-y-4">
-          <h3 className="text-sm font-bold text-ink">Step 3 — Source Zoho Report &amp; Input Subagents</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-ink">Step 3 — Source Zoho Report &amp; Input Subagents</h3>
+            {loadingMeta && <span className="inline-flex items-center gap-1.5 text-[11px] text-muted"><Loader2 size={12} className="animate-spin" /> Loading Zoho Creator…</span>}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block space-y-1">
-              <span className="text-xs font-semibold text-muted">Zoho App Link Name</span>
-              <input value={zohoApp} onChange={(e) => setZohoApp(e.target.value)} placeholder="e.g. iatc-scholarship" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted">Zoho App</span>
+                <button type="button" onClick={() => setCustomAppMode((m) => !m)} className="text-[11px] font-semibold text-accent hover:underline">
+                  {customAppMode ? 'Use dropdown' : 'Type custom'}
+                </button>
+              </div>
+              {customAppMode ? (
+                <input value={zohoApp} onChange={(e) => setZohoApp(e.target.value)} placeholder="e.g. iatc-selection-one-app" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+              ) : (
+                <select
+                  value={zohoApp}
+                  onChange={(e) => { setZohoApp(e.target.value); setSourceReport(''); setTargetForm(''); setTargetReport(''); }}
+                  className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink">
+                  <option value="">Select a Zoho Creator App…</option>
+                  {zohoApps.map((a) => (
+                    <option key={a.link_name} value={a.link_name}>{a.display_name} ({a.link_name})</option>
+                  ))}
+                  {zohoApp && !zohoApps.some((a) => a.link_name === zohoApp) && (
+                    <option value={zohoApp}>{zohoApp}</option>
+                  )}
+                </select>
+              )}
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-semibold text-muted">Source Report Link Name</span>
-              <input value={sourceReport} onChange={(e) => setSourceReport(e.target.value)} placeholder="e.g. OCR_Active_Scholar_Fee_Request_Signup_Report" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+              <span className="text-xs font-semibold text-muted">Source Report</span>
+              {zohoReports.length > 0 ? (
+                <select
+                  value={sourceReport}
+                  onChange={(e) => setSourceReport(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink">
+                  <option value="">Select a Source Report…</option>
+                  {zohoReports.map((r) => (
+                    <option key={r.link_name} value={r.link_name}>{r.display_name} ({r.link_name})</option>
+                  ))}
+                  {sourceReport && !zohoReports.some((r) => r.link_name === sourceReport) && (
+                    <option value={sourceReport}>{sourceReport}</option>
+                  )}
+                </select>
+              ) : (
+                <input value={sourceReport} onChange={(e) => setSourceReport(e.target.value)} placeholder="e.g. OCR_Active_Scholar_Fee_Request_Signup_Report" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+              )}
             </label>
           </div>
 
@@ -292,7 +412,22 @@ export default function PipelineBuilderModal({ onClose, initialKind = 'skill', e
             {steps.map((st, idx) => (
               <div key={idx} className="grid gap-2 rounded-xl border border-line/70 bg-canvas/50 p-3 sm:grid-cols-12">
                 <input value={st.label || ''} onChange={(e) => updateStep(idx, { label: e.target.value })} placeholder="Label" className="sm:col-span-3 h-8 rounded-lg border border-line bg-surface px-2 text-xs text-ink" />
-                <input value={st.zoho_field || ''} onChange={(e) => updateStep(idx, { zoho_field: e.target.value })} placeholder="Zoho Field Link Name" className="sm:col-span-4 h-8 rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink" />
+                {sourceReportFields.length > 0 ? (
+                  <select
+                    value={st.zoho_field || ''}
+                    onChange={(e) => updateStep(idx, { zoho_field: e.target.value })}
+                    className="sm:col-span-4 h-8 rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink">
+                    <option value="">Select Report Field…</option>
+                    {sourceReportFields.map((f) => (
+                      <option key={f.link_name} value={f.link_name}>{f.link_name}</option>
+                    ))}
+                    {st.zoho_field && !sourceReportFields.some((f) => f.link_name === st.zoho_field) && (
+                      <option value={st.zoho_field}>{st.zoho_field}</option>
+                    )}
+                  </select>
+                ) : (
+                  <input value={st.zoho_field || ''} onChange={(e) => updateStep(idx, { zoho_field: e.target.value })} placeholder="Zoho Field Link Name" className="sm:col-span-4 h-8 rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink" />
+                )}
                 <select value={st.field_type || 'creator_file'} onChange={(e) => updateStep(idx, { field_type: e.target.value })} className="sm:col-span-2 h-8 rounded-lg border border-line bg-surface px-2 text-xs text-ink">
                   <option value="creator_file">Creator File</option>
                   <option value="creator_file_list">File List</option>
@@ -328,12 +463,36 @@ export default function PipelineBuilderModal({ onClose, initialKind = 'skill', e
           {pushToZoho && (
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-muted">Target Zoho Form Link Name</span>
-                <input value={targetForm} onChange={(e) => setTargetForm(e.target.value)} placeholder="Target Form Link Name" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+                <span className="text-[11px] font-semibold text-muted">Target Zoho Form</span>
+                {zohoForms.length > 0 ? (
+                  <select value={targetForm} onChange={(e) => setTargetForm(e.target.value)} className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink">
+                    <option value="">Select Target Form…</option>
+                    {zohoForms.map((f) => (
+                      <option key={f.link_name} value={f.link_name}>{f.display_name} ({f.link_name})</option>
+                    ))}
+                    {targetForm && !zohoForms.some((f) => f.link_name === targetForm) && (
+                      <option value={targetForm}>{targetForm}</option>
+                    )}
+                  </select>
+                ) : (
+                  <input value={targetForm} onChange={(e) => setTargetForm(e.target.value)} placeholder="Target Form Link Name" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+                )}
               </label>
               <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-muted">Target Zoho Report Link Name</span>
-                <input value={targetReport} onChange={(e) => setTargetReport(e.target.value)} placeholder="Target Report Link Name" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+                <span className="text-[11px] font-semibold text-muted">Target Zoho Report</span>
+                {zohoReports.length > 0 ? (
+                  <select value={targetReport} onChange={(e) => setTargetReport(e.target.value)} className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink">
+                    <option value="">Select Target Report…</option>
+                    {zohoReports.map((r) => (
+                      <option key={r.link_name} value={r.link_name}>{r.display_name} ({r.link_name})</option>
+                    ))}
+                    {targetReport && !zohoReports.some((r) => r.link_name === targetReport) && (
+                      <option value={targetReport}>{targetReport}</option>
+                    )}
+                  </select>
+                ) : (
+                  <input value={targetReport} onChange={(e) => setTargetReport(e.target.value)} placeholder="Target Report Link Name" className="h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink" />
+                )}
               </label>
             </div>
           )}
@@ -358,8 +517,50 @@ export default function PipelineBuilderModal({ onClose, initialKind = 'skill', e
                   {fieldMappings.map((fm, idx) => (
                     <tr key={idx} className="border-t border-line/40">
                       <td className="px-3 py-2 font-mono text-muted">{idx + 1}</td>
-                      <td className="px-3 py-1.5"><input value={fm.extracted_field || ''} onChange={(e) => updateMapping(idx, { extracted_field: e.target.value })} placeholder="extracted_field" className="h-8 w-full rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink" /></td>
-                      <td className="px-3 py-1.5"><input value={fm.zoho_field || ''} onChange={(e) => updateMapping(idx, { zoho_field: e.target.value })} placeholder="Zoho_Field_Link_Name" className="h-8 w-full rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink" /></td>
+                      <td className="px-3 py-1.5">
+                        {sampleFieldNames.length > 0 ? (
+                          <select
+                            value={fm.extracted_field || ''}
+                            onChange={(e) => updateMapping(idx, { extracted_field: e.target.value })}
+                            className="h-8 w-full rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink">
+                            <option value="">Select Sample Field…</option>
+                            {sampleFieldNames.map((fn) => (
+                              <option key={fn} value={fn}>{fn}</option>
+                            ))}
+                            {fm.extracted_field && !sampleFieldNames.includes(fm.extracted_field) && (
+                              <option value={fm.extracted_field}>{fm.extracted_field}</option>
+                            )}
+                          </select>
+                        ) : (
+                          <input value={fm.extracted_field || ''} onChange={(e) => updateMapping(idx, { extracted_field: e.target.value })} placeholder="extracted_field" className="h-8 w-full rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink" />
+                        )}
+                      </td>
+                      <td className="px-3 py-1.5">
+                        {targetFields.length > 0 ? (
+                          <select
+                            value={fm.zoho_field || ''}
+                            onChange={(e) => {
+                              const picked = targetFields.find((tf) => tf.link_name === e.target.value);
+                              updateMapping(idx, {
+                                zoho_field: e.target.value,
+                                ...(picked?.kind ? { kind: picked.kind } : {}),
+                              });
+                            }}
+                            className="h-8 w-full rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink">
+                            <option value="">Select Zoho Field…</option>
+                            {targetFields.map((tf) => (
+                              <option key={tf.link_name} value={tf.link_name}>
+                                {tf.display_name && tf.display_name !== tf.link_name ? `${tf.display_name} (${tf.link_name})` : tf.link_name}
+                              </option>
+                            ))}
+                            {fm.zoho_field && !targetFields.some((tf) => tf.link_name === fm.zoho_field) && (
+                              <option value={fm.zoho_field}>{fm.zoho_field}</option>
+                            )}
+                          </select>
+                        ) : (
+                          <input value={fm.zoho_field || ''} onChange={(e) => updateMapping(idx, { zoho_field: e.target.value })} placeholder="Zoho_Field_Link_Name" className="h-8 w-full rounded-lg border border-line bg-surface px-2 font-mono text-xs text-ink" />
+                        )}
+                      </td>
                       <td className="px-3 py-1.5">
                         <select value={fm.kind || 'text'} onChange={(e) => updateMapping(idx, { kind: e.target.value })} className="h-8 rounded-lg border border-line bg-surface px-2 text-xs text-ink">
                           <option value="text">Text</option>

@@ -1,12 +1,15 @@
 """Dynamic Zoho Extractions (Skills & Agents) API endpoints."""
+import os
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
+import requests
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from backend.deps import get_current_user, require_user
 from backend.services import pipeline_runner
+from backend.services.zoho_files import _access_token
 
 router = APIRouter(prefix="/api", tags=["pipelines"])
 
@@ -30,6 +33,149 @@ class PipelineRequest(BaseModel):
 def list_all_pipelines(user_and_key=Depends(require_user)):
     user, _ = user_and_key
     return pipeline_runner.list_pipelines(user_id=user["id"])
+
+
+_KNOWN_ZOHO_APPS = [
+    {"link_name": "iatc-selection-one-app", "display_name": "IATC Selection One App"},
+    {"link_name": "iatc-scholarship", "display_name": "IATC Scholarship"},
+    {"link_name": "events-management-system", "display_name": "Events Management System"},
+    {"link_name": "test-events-management-system", "display_name": "Test Events Management System"},
+    {"link_name": "tech-exploring-app", "display_name": "Tech Exploring App"},
+]
+
+_ZOHO_FIELD_TYPE_KIND = {
+    1: "text", 2: "text", 3: "text", 4: "text", 5: "number", 6: "number",
+    10: "date", 11: "date", 14: "text", 15: "list", 16: "list", 17: "list",
+    19: "lookup", 21: "subform", 25: "number", 26: "number",
+}
+
+
+def _zoho_ctx() -> tuple[str, str, dict]:
+    tok = _access_token()
+    base = (os.getenv("ZOHO_CREATOR_BASE") or os.getenv("ZOHO_BASE_URL") or "https://www.zohoapis.com").rstrip("/")
+    owner = os.getenv("ZOHO_ACCOUNT_OWNER", "teameverest").strip()
+    return base, owner, {"Authorization": f"Zoho-oauthtoken {tok}"}
+
+
+@router.get("/pipelines/zoho/apps")
+def zoho_list_apps(user_and_key=Depends(require_user)):
+    """List Zoho Creator apps (live Meta API if permitted, plus known/configured apps)."""
+    user, _ = user_and_key
+    seen: dict[str, dict] = {a["link_name"]: dict(a) for a in _KNOWN_ZOHO_APPS}
+    for p in pipeline_runner.list_pipelines(user_id=user["id"]):
+        app_slug = (p.get("zoho_app") or "").strip()
+        if app_slug and app_slug not in seen:
+            seen[app_slug] = {"link_name": app_slug, "display_name": app_slug}
+    try:
+        base, owner, headers = _zoho_ctx()
+        for url in (f"{base}/creator/v2.1/meta/{owner}/applications", f"{base}/creator/v2.1/meta/applications"):
+            r = requests.get(url, headers=headers, timeout=12)
+            if r.ok:
+                for item in r.json().get("applications") or []:
+                    ln = (item.get("link_name") or "").strip()
+                    if ln:
+                        seen[ln] = {"link_name": ln, "display_name": item.get("application_name") or item.get("display_name") or ln}
+                break
+    except Exception:
+        pass
+    return {"apps": list(seen.values())}
+
+
+@router.get("/pipelines/zoho/reports")
+def zoho_list_reports(app: str = Query(...), user_and_key=Depends(require_user)):
+    """List all reports for a Zoho Creator app."""
+    clean_app = app.strip()
+    if not clean_app:
+        raise HTTPException(status_code=400, detail="app is required")
+    try:
+        base, owner, headers = _zoho_ctx()
+        r = requests.get(f"{base}/creator/v2.1/meta/{owner}/{clean_app}/reports", headers=headers, timeout=15)
+        if not r.ok:
+            raise HTTPException(status_code=502, detail=f"Zoho Creator reports error ({r.status_code}): {r.text[:200]}")
+        reports = [
+            {"link_name": it.get("link_name") or "", "display_name": it.get("display_name") or it.get("link_name") or ""}
+            for it in (r.json().get("reports") or [])
+            if it.get("link_name")
+        ]
+        return {"reports": reports}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not fetch Zoho reports: {e}")
+
+
+@router.get("/pipelines/zoho/forms")
+def zoho_list_forms(app: str = Query(...), user_and_key=Depends(require_user)):
+    """List all forms for a Zoho Creator app."""
+    clean_app = app.strip()
+    if not clean_app:
+        raise HTTPException(status_code=400, detail="app is required")
+    try:
+        base, owner, headers = _zoho_ctx()
+        r = requests.get(f"{base}/creator/v2.1/meta/{owner}/{clean_app}/forms", headers=headers, timeout=15)
+        if not r.ok:
+            raise HTTPException(status_code=502, detail=f"Zoho Creator forms error ({r.status_code}): {r.text[:200]}")
+        forms = [
+            {"link_name": it.get("link_name") or "", "display_name": it.get("display_name") or it.get("link_name") or ""}
+            for it in (r.json().get("forms") or [])
+            if it.get("link_name")
+        ]
+        return {"forms": forms}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not fetch Zoho forms: {e}")
+
+
+@router.get("/pipelines/zoho/fields")
+def zoho_list_fields(
+    app: str = Query(...),
+    form: Optional[str] = Query(None),
+    report: Optional[str] = Query(None),
+    user_and_key=Depends(require_user),
+):
+    """Fetch field link names from a Zoho Creator form (Meta API) and/or report (Data API sample)."""
+    clean_app = app.strip()
+    if not clean_app:
+        raise HTTPException(status_code=400, detail="app is required")
+    base, owner, headers = _zoho_ctx()
+    form_fields: list[dict] = []
+    report_fields: list[dict] = []
+
+    if form and form.strip():
+        r = requests.get(
+            f"{base}/creator/v2.1/meta/{owner}/{clean_app}/form/{form.strip()}/fields",
+            headers=headers,
+            timeout=15,
+        )
+        if r.ok:
+            for f in r.json().get("fields") or []:
+                ln = (f.get("link_name") or "").strip()
+                if ln:
+                    form_fields.append({
+                        "link_name": ln,
+                        "display_name": f.get("display_name") or ln,
+                        "kind": _ZOHO_FIELD_TYPE_KIND.get(f.get("type"), "text"),
+                        "mandatory": bool(f.get("mandatory")),
+                    })
+
+    if report and report.strip():
+        r = requests.get(
+            f"{base}/creator/v2.1/data/{owner}/{clean_app}/report/{report.strip()}?max_records=200",
+            headers=headers,
+            timeout=15,
+        )
+        if r.ok:
+            rows = r.json().get("data") or []
+            seen: dict[str, dict] = {}
+            for row in rows[:10]:
+                if isinstance(row, dict):
+                    for k in row.keys():
+                        if k not in seen:
+                            seen[k] = {"link_name": k, "display_name": k.replace("_", " ")}
+            report_fields = list(seen.values())
+
+    return {"form_fields": form_fields, "report_fields": report_fields}
 
 
 @router.post("/pipelines/sample-extract")
