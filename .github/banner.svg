@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="220" viewBox="0 0 1200 220" role="img" aria-label="Team Everest — Loomi">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#334155" stroke-width="0.6" opacity="0.35"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="220" rx="14" fill="url(#bg)"/>
+  <rect width="1200" height="220" rx="14" fill="url(#grid)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="218.5" rx="13.5" fill="none" stroke="#334155" stroke-width="1.5"/>
+  <rect x="0" y="0" width="6" height="220" rx="3" fill="#F59E0B"/>
+
+  <g transform="translate(56, 48)">
+    <rect x="0" y="0" width="152" height="26" rx="13" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="76" y="17" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="700" letter-spacing="1.6" fill="#FBBF24" text-anchor="middle">TEAM EVEREST</text>
+
+    <text x="0" y="78" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" letter-spacing="-0.8" fill="#F8FAFC">Loomi</text>
+    <text x="0" y="112" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="400" fill="#94A3B8">Internal Document Intelligence, OCR &amp; AI Workspace Platform</text>
+  </g>
+
+  <g transform="translate(908, 72)">
+    <rect x="0" y="0" width="236" height="76" rx="10" fill="#0F172A" fill-opacity="0.82" stroke="#334155" stroke-width="1"/>
+    <text x="118" y="27" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2" fill="#94A3B8" text-anchor="middle">INTERNAL PORTS · ARM64</text>
+    <text x="118" y="55" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700" fill="#F59E0B" text-anchor="middle">8092 / 8091</text>
+  </g>
+</svg>

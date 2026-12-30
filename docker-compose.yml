@@ -1,13 +1,19 @@
 services:
   backend:
+    image: teameverest/loomi-backend:${APP_ENV:-local}-${SOURCE_COMMIT:-dev}
     build:
       context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
     stop_grace_period: 30s
+    expose:
+      - "${BACKEND_PORT:-8091}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      APP_ENV: ${APP_ENV:-local}
+      APP_BASE_URL: ${APP_BASE_URL:-}
+      API_BASE_URL: ${API_BASE_URL:-}
       HOST: 0.0.0.0
       PORT: ${BACKEND_PORT:-8091}
       DATABASE_URL: ${DATABASE_URL:-}
@@ -61,19 +67,23 @@ services:
       start_period: 30s
 
   frontend:
+    image: teameverest/loomi-frontend:${APP_ENV:-local}-${SOURCE_COMMIT:-dev}
     build:
       context: ./frontend
       dockerfile: Dockerfile
     restart: unless-stopped
-    stop_grace_period: 15s
+    stop_grace_period: 30s
+    expose:
+      - "${FRONTEND_PORT:-8092}"
     depends_on:
       backend:
         condition: service_healthy
     environment:
+      APP_ENV: ${APP_ENV:-local}
       NGINX_PORT: ${FRONTEND_PORT:-8092}
       API_UPSTREAM: backend:${BACKEND_PORT:-8091}
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${FRONTEND_PORT:-8092}/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${FRONTEND_PORT:-8092}/health >/dev/null || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
